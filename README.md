@@ -8,11 +8,22 @@ sdk_version: "5.49.1"
 app_file: app.py
 pinned: false
 ---
-# focusedAI — Real-Time Attention State Classifier
+# focusedAI — Real-Time Attention State Classifier (V1)
 
 [![GitHub](https://img.shields.io/badge/GitHub-focusedAI-black?logo=github)](https://github.com/mohamedhiba/focusedAI)
 [![Model – Hugging Face](https://img.shields.io/badge/Model-focusedAI--engage--v2-yellow?logo=huggingface)](https://huggingface.co/Mohamedhiba/focusedAI-engage-v2)
 [![Live Demo – Gradio](https://img.shields.io/badge/Live%20Demo-HF%20Spaces-blue?logo=databricks)](https://huggingface.co/spaces/Mohamedhiba/focusedAI-demo)
+
+> Started to work on better implementation and broader vision:
+> focusedAI v2: Adaptive Study Attention + Intervention System
+>  Instead of just classifying attention, it wil be a full product that:
+> •	monitors focus during study sessions
+> •	detects attention drop patterns over time
+>	•	logs sessions and trends
+>	•	gives interventions like break prompts or task-switch suggestions
+>	•	combines webcam signals with optional keyboard/mouse/session behavior
+>	•	produces analytics dashboards
+
 
 **focusedAI** is a small, fast **attention state classifier** that runs in real time on webcam video and predicts:
 
@@ -24,7 +35,7 @@ It’s built around a **MobileNetV3-Small** backbone in PyTorch, plus calibratio
 
 ---
 
-## ✨ Highlights
+##  Highlights
 
 - **3-class attention detection**: `focused / neutral / distracted`
 - **Backbone**: MobileNetV3-Small (torchvision)
@@ -43,7 +54,7 @@ It’s built around a **MobileNetV3-Small** backbone in PyTorch, plus calibratio
 
 ---
 
-## 🚀 Quick Start
+##  Quick Start
 
 ### 1. Clone & install
 
@@ -93,7 +104,7 @@ No setup needed — just open the link and allow webcam access.
 
 ---
 
-## **📊 Results**
+## ** Results**
 
   
 
@@ -135,7 +146,7 @@ Latency benchmark (scripts/benchmark.py) on an M3 Pro (MPS):
 
 ---
 
-## **🧱 Repository Structure**
+## ** Repository Structure**
 
 ```
 focusedAI/
@@ -170,7 +181,7 @@ focusedAI/
 
 ---
 
-## **🧠 Model & Training**
+## ** Model & Training**
 
   
 
@@ -249,7 +260,7 @@ You can plug in any dataset that you can reorganize into this structure.
 
 ---
 
-## **🎯 Calibration & Evaluation**
+## ** Calibration & Evaluation**
 
   
 
@@ -287,7 +298,7 @@ PY
 
 ---
 
-## **⚙️ Inference & Demo Details**
+## ** Inference & Demo Details**
 
   
 
@@ -350,7 +361,7 @@ The demo uses gr.Image(source="webcam") and:
 
 ---
 
-## **🧪 Benchmarking**
+## ** Benchmarking**
 
   
 
@@ -375,7 +386,7 @@ This was measured on an Apple M3 Pro using MPS. CPU is still fast enough for the
 
 ---
 
-## **🧭 Design Choices & Lessons**
+## ** Design Choices & Lessons**
 
 - **Small backbone**
     
@@ -396,7 +407,7 @@ This was measured on an Apple M3 Pro using MPS. CPU is still fast enough for the
 
 ---
 
-## **🔧 Development / How to Extend**
+## ** Development / How to Extend**
 
   
 
@@ -421,7 +432,7 @@ Some ideas for improving or extending focusedAI:
 
 ---
 
-## **🧾 License**
+## ** License**
 
   
 
@@ -429,7 +440,7 @@ This project is licensed under the **MIT License**. See LICENSE for details.
 
 ---
 
-## **📌 Citation**
+## ** Citation**
 
   
 
