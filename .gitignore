@@ -19,3 +19,8 @@ datasets/
 # IDE
 .vscode/
 .idea/
+
+# focusedAI-CV project
+weights/
+clips/
+results/
