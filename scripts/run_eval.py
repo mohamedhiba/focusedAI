@@ -46,7 +46,7 @@ def method_grids(away_index: int, labels):
         "FlowGated": [g for g in grid(away_index=[away_index], s_slow=[0.85, 0.9, 0.95], s_fast=[0.0, 0.3, 0.5],
                                       hi=[0.6, 0.7], lo=[0.3, 0.4], mid_fast=[0.5],
                                       tau_m=[0.006, 0.01, 0.015, 0.025], hold=[8, 15, 30],
-                                      use_lost=[True, False]) if g["lo"] <= g["hi"]],
+                                      use_lost=[True, False], use_disp=[False, True], tau_disp=[0.2]) if g["lo"] <= g["hi"]],
     }
     return G
 
