@@ -53,7 +53,7 @@ The baseline gets the same tuning budget. Each method also gets a tradeoff curve
 
 ## Phases
 
-- [x] **0. Setup** — Python 3.11 venv, weights from HF, demo runs, `cv` branch
+- [x] **0. Setup** — Python 3.13 venv, weights from HF, demo runs, `cv` branch
 - [ ] **1. Refactor** — split `demo/app.py` into
   - `focusedai/frame_model.py`: frame → calibrated probabilities (temp, bias, preproc)
   - `focusedai/policies.py`: probability stream → label (`RawArgmax`, `EmaHysteresis`)
@@ -82,7 +82,7 @@ The baseline gets the same tuning budget. Each method also gets a tradeoff curve
 ## Environment
 
 ```bash
-/opt/homebrew/bin/python3.11 -m venv .venv
+/opt/homebrew/bin/python3.13 -m venv .venv   # 3.11-3.13 work; 3.14 is too new for torch
 .venv/bin/pip install -r requirements.txt matplotlib pandas
 .venv/bin/python -c "from huggingface_hub import hf_hub_download as d; d('Mohamedhiba/focusedAI-engage-v2','best.pt',local_dir='weights')"
 CKPT_PATH=weights/best.pt PYTHONPATH=$PWD .venv/bin/python app.py

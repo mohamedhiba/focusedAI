@@ -1,0 +1,1336 @@
+\documentclass[11pt]{article}
+\usepackage[margin=0.9in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepgfplotslibrary{groupplots}
+\usetikzlibrary{arrows.meta,positioning,calc,decorations.pathreplacing,fit,shapes.geometric}
+\usepackage{tcolorbox}
+\tcbuselibrary{breakable}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,urlcolor=blue!60!black]{hyperref}
+\usepackage{xcolor}
+\definecolor{sig}{RGB}{24,95,165}
+\definecolor{copy}{RGB}{140,140,140}
+\definecolor{bad}{RGB}{200,60,60}
+\definecolor{good}{RGB}{30,130,90}
+\definecolor{flow}{RGB}{210,120,20}
+\newtcolorbox{idea}{colback=blue!4,colframe=sig,title=Core idea,fonttitle=\bfseries,breakable}
+\newtcolorbox{ex}[1][]{colback=green!4,colframe=good,title={Worked example#1},fonttitle=\bfseries,breakable}
+\newtcolorbox{chk}{colback=yellow!8,colframe=orange!70!black,title=Check yourself (cover the answer first),fonttitle=\bfseries,breakable}
+\newtcolorbox{trap}{colback=red!4,colframe=bad,title=Trap,fonttitle=\bfseries,breakable}
+\newtcolorbox{proj}{colback=orange!5,colframe=flow,title=In our project,fonttitle=\bfseries,breakable}
+\setlist{nosep}
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+\newcommand{\code}[1]{\texttt{\small #1}}
+
+\title{\textbf{Optical Flow for Webcam Look-Away Detection}\\[4pt]
+\large A from-scratch guide to every concept, model and abbreviation in the focusedAI CV project}
+\author{Mohamed Hiba}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{center}
+\begin{minipage}{0.88\textwidth}
+\small\textbf{How to read this.} Every section starts with a picture and plain words, then the
+formulas, then a fully worked example with real numbers. Red ``Trap'' boxes list common
+mistakes. Yellow ``Check yourself'' boxes are quick self-tests. Orange ``In our project'' boxes
+connect the idea to the actual code. Practice problems with complete answers are at the end.
+Section~\ref{sec:glossary} is a glossary: look up any abbreviation there.
+\end{minipage}
+\end{center}
+
+\tableofcontents
+\newpage
+
+%=====================================================================
+\section{The project in one picture}
+%=====================================================================
+
+\begin{idea}
+A webcam sees you at about 30 frames per second. We want to know, at every moment, whether you are
+\textbf{on-screen} (looking at the screen) or \textbf{away} (looking somewhere else), and in
+particular \emph{when you switch} between the two.
+
+We already have a neural network (the \textbf{classifier}) that looks at a \emph{single} frame and
+says focused / neutral / distracted. Looking at frames one at a time makes its answer flicker.
+Today we smooth that flicker with simple rules (the \textbf{baseline}).
+
+The project adds a second signal: \textbf{optical flow}. We track small points on your face from one
+frame to the next with the \textbf{Lucas--Kanade} method. When those points move together a lot, your
+head is turning, and that is a strong hint that a switch is happening \emph{right now}. We use the
+motion to decide \emph{how much to trust a change} in the classifier's answer. The classifier itself
+never changes.
+\end{idea}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw,rounded corners,align=center,minimum height=1cm,font=\small,fill=white},
+  arr/.style={-{Stealth[length=2.2mm]},thick}]
+\node[box,fill=gray!10] (cam) {Webcam\\frame $t$};
+\node[box,right=0.7cm of cam] (face) {Face\\detector\\(Haar)};
+\node[box,fill=blue!8,above right=0.35cm and 0.8cm of face] (cls) {Classifier\\MobileNetV3-Small\\(frozen)};
+\node[box,fill=blue!8,right=0.6cm of cls] (prob) {$p_t(\text{away})$};
+\node[box,fill=orange!12,below right=0.35cm and 0.8cm of face] (lk) {Lucas--Kanade\\point tracker};
+\node[box,fill=orange!12,right=0.6cm of lk] (feat) {Head-motion\\features $m_t$};
+\node[box,fill=green!10,right=3.5cm of face,xshift=3.0cm] (fuse) {Fusion\\policy};
+\node[box,fill=gray!10,right=0.6cm of fuse] (out) {on-screen\\or away};
+\draw[arr] (cam)--(face);
+\draw[arr] (face.north east)|-(cls.west);
+\draw[arr] (face.south east)|-(lk.west);
+\draw[arr] (cls)--(prob);
+\draw[arr] (lk)--(feat);
+\draw[arr] (prob.east)-|($(fuse.north)+(-0.2,0)$);
+\draw[arr] (feat.east)-|($(fuse.south)+(-0.2,0)$);
+\draw[arr] (fuse)--(out);
+\node[font=\scriptsize,text=sig,above=0pt of cls] {existing (v1)};
+\node[font=\scriptsize,text=flow,below=0pt of lk] {new in this project};
+\end{tikzpicture}
+\caption{The full system. Blue = the existing classifier. Orange = the new optical-flow branch.
+Green = the decision logic we compare (baseline smoothing vs.\ the new motion-aware fusion).}
+\label{fig:pipeline}
+\end{figure}
+
+\textbf{What this guide covers}, in the order the data flows through the system:
+\begin{enumerate}
+\item Images and video as numbers (Section~\ref{sec:images}).
+\item The classifier: convolutional networks and MobileNetV3 (Section~\ref{sec:cnn}).
+\item Turning network outputs into probabilities: logits, softmax, temperature, bias (Section~\ref{sec:softmax}).
+\item How good the classifier is: confusion matrix, precision, recall, F1, overfitting (Section~\ref{sec:metrics}).
+\item The flicker problem and the baseline fix: EMA smoothing and hysteresis (Section~\ref{sec:smooth}).
+\item Optical flow: the brightness constancy idea and the aperture problem (Section~\ref{sec:flow}).
+\item Lucas--Kanade, good features to track, pyramids, forward-backward checks (Sections~\ref{sec:lk}--\ref{sec:lkpractice}).
+\item Finding the face: Haar cascades (Section~\ref{sec:haar}).
+\item From tracked points to head-motion features (Section~\ref{sec:features}).
+\item Fusion: the new FlowGated policy (Section~\ref{sec:fusion}).
+\item Evaluation: events, false switches, misses, latency, dev/test splits (Section~\ref{sec:eval}).
+\item Limitations and the code map (Sections~\ref{sec:limits}--\ref{sec:code}).
+\end{enumerate}
+
+%=====================================================================
+\newpage
+\section{Glossary of abbreviations and terms}\label{sec:glossary}
+%=====================================================================
+
+{\small
+\setlength{\tabcolsep}{5pt}
+\begin{longtable}{>{\bfseries\raggedright\arraybackslash}p{3.1cm} >{\raggedright\arraybackslash}p{12.6cm}}
+\toprule
+Term & Meaning \\
+\midrule
+\endfirsthead
+\toprule
+Term & Meaning (continued) \\
+\midrule
+\endhead
+Ablation & An experiment where you remove one part of a system to see how much that part was helping. Our ``flow-only'' method is an ablation. \\
+AdamW & ``Adam with decoupled Weight decay''. The optimizer (weight-update rule) used to train the classifier. \\
+Annotation & Labels a human adds to data. Here: the times when you looked away and came back in each clip. \\
+Aperture problem & Through a small window, you can only see motion \emph{across} an edge, not \emph{along} it (Section~\ref{sec:flow}). \\
+BGR / RGB & Order of the colour channels. OpenCV reads images as Blue-Green-Red; PyTorch models expect Red-Green-Blue. \\
+Checkpoint (\code{.pt}) & A saved file of a trained model's weights. Ours is \code{best.pt}, downloaded from Hugging Face. \\
+CNN & Convolutional Neural Network. A network built from small sliding filters (Section~\ref{sec:cnn}). \\
+CPU / GPU & Central / Graphics Processing Unit. GPUs run neural networks much faster. \\
+CUDA & NVIDIA's GPU programming platform. PyTorch uses it on NVIDIA cards. \\
+CV & Computer Vision: making computers understand images and video. \\
+Cross-entropy & The training loss: $-\log(\text{probability given to the correct class})$. \\
+Dev set / Test set & Dev (development) clips are used to tune thresholds. Test clips are kept aside and used \emph{only once} at the end to report results. \\
+Domain shift & When the data a model sees in use (your webcam) differs from the data it was trained on. \\
+Early / late fusion & Combining two signals \emph{before} the model (early) or combining their \emph{outputs} afterwards (late). We use late fusion. \\
+EMA & Exponential Moving Average: a running average that weights recent values more (Section~\ref{sec:smooth}). \\
+Epoch & One full pass over the training data. \\
+F1, macro-F1 & F1 = harmonic mean of precision and recall. Macro-F1 = average of the per-class F1 scores (Section~\ref{sec:metrics}). \\
+FB error & Forward-Backward error: track a point forward one frame, then back, and measure how far it lands from where it started (Section~\ref{sec:lkpractice}). \\
+Feature (two meanings) & (1) A \emph{feature point}: a pixel location that is easy to track, like a corner. (2) A \emph{feature} as a number describing something, like ``head motion = 0.04''. \\
+FPS & Frames Per Second. A webcam usually gives 30 FPS, so one frame lasts $1/30 \approx 33$ ms. \\
+Frozen / fixed model & A model whose weights we do not change. Ours stays frozen for the whole project. \\
+GT & Ground Truth: the correct answer, here the human annotation. \\
+Gradio & A Python library for building quick web demos. Our webcam demo uses it. \\
+Grid search & Trying every combination from a small list of parameter values and keeping the best on the dev set. \\
+Haar cascade & A fast, classic face detector (Viola--Jones) built from rectangle features (Section~\ref{sec:haar}). \\
+HF & Hugging Face: a website that hosts models and demos. Our weights and demo live there. \\
+h-swish & ``Hard swish'' activation: $\text{h-swish}(x)=x\cdot\text{ReLU6}(x+3)/6$. A cheap version of swish used in MobileNetV3. \\
+Hysteresis & Using two different thresholds to switch on and to switch off, so a signal near the threshold does not flip back and forth. \\
+ImageNet & A dataset of 1.2 million labelled photos in 1000 classes. Most vision networks are first trained on it. \\
+Inverted residual & The basic block of MobileNetV2/V3: expand channels, filter, shrink back, add a shortcut (Section~\ref{sec:cnn}). \\
+KLT & Kanade--Lucas--Tomasi tracker: Shi--Tomasi corners + Lucas--Kanade flow, repeated frame after frame. \\
+Latency & Delay. In the evaluation: time from the true switch to the system noticing it. In benchmarking: time to process one frame. \\
+LK & Lucas--Kanade: a method to estimate optical flow in a small window (Section~\ref{sec:lk}). \\
+Logit & The raw score a network outputs for each class, before softmax. \\
+MobileNetV3-Small & A small, fast CNN designed for phones (about 1.5 million weights in our version). Our classifier's backbone. \\
+MPS & Metal Performance Shaders: Apple's GPU backend. PyTorch uses it on M-series Macs. \\
+ms & Millisecond, $10^{-3}$ s. \\
+OFC & Optical Flow Constraint: the equation $I_x u + I_y v + I_t = 0$ (Section~\ref{sec:flow}). \\
+OpenCV & Open-source Computer Vision library. Gives us the face detector, \code{goodFeaturesToTrack} and \code{calcOpticalFlowPyrLK}. \\
+Optical flow & The apparent motion of brightness patterns between two frames, as a vector $(u,v)$ per pixel or point. \\
+Overfitting & When a model learns its training data too specifically and does worse on new data. \\
+p90 / p95 & 90th / 95th percentile: the value below which 90\% / 95\% of measurements fall. \\
+Precision / Recall (P / R) & Precision: of everything predicted as class $c$, the fraction that really is $c$. Recall: of everything that really is $c$, the fraction we caught. \\
+Pyramid & A stack of copies of the image at smaller and smaller sizes, used to track large motions (Section~\ref{sec:lkpractice}). \\
+px & Pixel. \\
+PyTorch / torchvision & The deep-learning library we use, and its add-on with ready-made vision models and image transforms. \\
+ReLU, ReLU6 & Activations: $\text{ReLU}(x)=\max(0,x)$; $\text{ReLU6}(x)=\min(\max(0,x),6)$. \\
+ROI & Region Of Interest: the part of the image we care about, here the face box. \\
+SE & Squeeze-and-Excitation: a small block that learns how much to boost or dampen each channel. \\
+Shi--Tomasi & A corner detector: a point is good to track if the smaller eigenvalue of its structure tensor is large. OpenCV: \code{goodFeaturesToTrack}. \\
+Softmax & Turns logits into probabilities that are positive and sum to 1 (Section~\ref{sec:softmax}). \\
+Structure tensor & The $2\times 2$ matrix $A^\top A$ of summed gradient products in a window. Central to Lucas--Kanade. \\
+Temperature ($T$) & Divides logits before softmax. $T<1$ makes the winner more confident, $T>1$ makes the output flatter. \\
+TP / FP / FN / TN & True positive / false positive / false negative / true negative. \\
+TorchScript / ONNX & Formats for exporting a model so it can run outside normal Python PyTorch. \\
+Transfer learning & Starting from a network trained on a big dataset (ImageNet) and retraining its last layers for a new task. \\
+\bottomrule
+\end{longtable}
+}
+
+%=====================================================================
+\section{Images and video are just numbers}\label{sec:images}
+%=====================================================================
+
+\begin{idea}
+A \textbf{grayscale image} is a grid of numbers. Each number is a \textbf{pixel's} brightness, usually
+from 0 (black) to 255 (white). We write the brightness at column $x$, row $y$ as $I(x,y)$.
+
+A \textbf{colour image} has three such grids stacked together, one per colour channel (red, green, blue).
+A $640\times480$ colour frame is $640\times480\times3 = 921{,}600$ numbers.
+
+A \textbf{video} is a sequence of images (frames) in time. We add time as a third index: $I(x,y,t)$.
+At 30 FPS, consecutive frames are $\Delta t = 1/30\ \text{s} \approx 33.3$ ms apart.
+\end{idea}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+% pixel grid
+\foreach \x/\y/\v in {0/0/20,1/0/40,2/0/60,3/0/80,0/1/40,1/1/90,2/1/120,3/1/150,0/2/60,1/2/120,2/2/200,3/2/230,0/3/80,1/3/150,2/3/230,3/3/255}{
+  \pgfmathsetmacro{\g}{100-\v/2.55}
+  \fill[black!\g] (\x*0.8,-\y*0.8) rectangle ++(0.8,-0.8);
+  \pgfmathsetmacro{\tc}{\v>120 ? 0 : 1}
+  \ifdim\tc pt=1pt \node[white,font=\scriptsize] at (\x*0.8+0.4,-\y*0.8-0.4) {\v};
+  \else \node[black,font=\scriptsize] at (\x*0.8+0.4,-\y*0.8-0.4) {\v}; \fi
+}
+\draw[step=0.8,gray] (0,-3.2) grid (3.2,0);
+\draw[-{Stealth},thick] (0,0.3)--(3.4,0.3) node[right,font=\small]{$x$};
+\draw[-{Stealth},thick] (-0.3,0)--(-0.3,-3.4) node[below,font=\small]{$y$};
+\node[font=\small] at (1.6,-3.8) {a tiny $4\times4$ image, $I(x,y)$};
+% frames stack
+\begin{scope}[xshift=6.2cm,yshift=-0.3cm]
+\foreach \k in {0,1,2,3}{
+  \draw[fill=blue!\the\numexpr 6+\k*5\relax,thick] (\k*0.55,-\k*0.35) rectangle ++(2.4,-1.8);
+}
+\node[font=\small] at (1.2+3*0.55,-0.9-3*0.35) {$I(x,y,t)$};
+\draw[-{Stealth},thick] (0,-2.6)--(3.6,-3.6) node[right,font=\small]{$t$};
+\node[font=\scriptsize,align=center] at (1.9,-3.85) {frames $33$ ms apart at 30 FPS};
+\end{scope}
+\end{tikzpicture}
+\caption{Left: an image is a grid of brightness values. Right: a video is a stack of images over time.}
+\end{figure}
+
+\begin{ex}[: frames and seconds]
+\textbf{Question.} A method notices that you looked away 12 frames after it happened. The webcam runs at 30 FPS.
+How long was the delay in seconds?
+
+\textbf{Step 1: Find the time per frame.} At 30 frames per second, one frame lasts $1/30$ s $= 0.0333$ s.
+
+\textbf{Step 2: Multiply by the number of frames.} $12 \times 0.0333\ \text{s} = 0.4$ s.
+
+\textbf{Answer.} The delay is 0.4 s (400 ms). We will usually report delays in seconds, because
+the frame rate can differ between clips.
+\end{ex}
+
+\begin{trap}
+OpenCV loads and captures images in \textbf{BGR} order, but the classifier was trained on \textbf{RGB}.
+Forgetting \code{cv2.cvtColor(frame, cv2.COLOR\_BGR2RGB)} swaps red and blue and quietly hurts accuracy.
+The optical-flow code works on \textbf{grayscale}, so it needs \code{COLOR\_BGR2GRAY} instead.
+\end{trap}
+
+%=====================================================================
+\section{The classifier: convolutional networks and MobileNetV3}\label{sec:cnn}
+%=====================================================================
+
+\subsection{Convolution: a small sliding filter}
+
+\begin{idea}
+A \textbf{convolution} slides a small grid of weights (a \textbf{kernel} or \textbf{filter}, often $3\times3$)
+over the image. At each position it multiplies the 9 pixels under it by the 9 weights and adds them up.
+The result is one number in a new image called a \textbf{feature map}.
+\[
+\text{out}(x,y) = \sum_{i=-1}^{1}\sum_{j=-1}^{1} K(i,j)\, I(x+i,\,y+j).
+\]
+Different kernels respond to different patterns: edges, corners, textures. A CNN stacks many convolution
+layers. Early layers find edges; later layers combine them into eyes, faces, head poses.
+The network \emph{learns} the kernel weights during training.
+\end{idea}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[scale=0.55]
+\foreach \x in {0,...,5}{\foreach \y in {0,...,5}{\draw[gray] (\x,\y) rectangle ++(1,1);}}
+\fill[sig,opacity=0.25] (1,2) rectangle (4,5);
+\draw[sig,very thick] (1,2) rectangle (4,5);
+\node[font=\small] at (3,-0.7) {input image};
+\begin{scope}[xshift=8cm,yshift=2cm]
+\foreach \x/\y/\v in {0/2/-1,1/2/0,2/2/1,0/1/-2,1/1/0,2/1/2,0/0/-1,1/0/0,2/0/1}{
+  \draw[sig,fill=blue!8] (\x,\y) rectangle ++(1,1); \node[font=\small] at (\x+0.5,\y+0.5) {$\v$};}
+\node[font=\small] at (1.5,-0.7) {kernel $K$ (Sobel-$x$)};
+\end{scope}
+\begin{scope}[xshift=14cm]
+\foreach \x in {0,...,3}{\foreach \y in {0,...,3}{\draw[gray] (\x,\y) rectangle ++(1,1);}}
+\fill[good,opacity=0.4] (1,2) rectangle (2,3);
+\node[font=\small] at (2,-0.7) {feature map};
+\end{scope}
+\draw[-{Stealth},thick,sig] (4,3.5) to[bend left=20] (8,3.5);
+\draw[-{Stealth},thick,good] (11.2,3.5) to[bend left=20] (15,2.6);
+\end{tikzpicture}
+\caption{A $3\times3$ kernel covers a patch of the input (blue). Multiply-and-add gives one output value (green). Slide and repeat.}
+\end{figure}
+
+\begin{ex}[: one convolution step]
+\textbf{Question.} Apply the Sobel-$x$ kernel $K=\begin{bmatrix}-1&0&1\\-2&0&2\\-1&0&1\end{bmatrix}$ to the patch
+$P=\begin{bmatrix}10&20&30\\10&20&30\\10&20&30\end{bmatrix}$, where brightness increases from left to right.
+
+\textbf{Step 1: Multiply matching entries.}
+Row 1: $(-1)(10) + (0)(20) + (1)(30) = 20$.
+Row 2: $(-2)(10) + (0)(20) + (2)(30) = 40$.
+Row 3: $(-1)(10) + (0)(20) + (1)(30) = 20$.
+
+\textbf{Step 2: Add the three row sums.} $20 + 40 + 20 = 80$.
+
+\textbf{Step 3: Interpret.} The output is large and positive, so brightness \emph{increases} from left to right here.
+On a flat patch (all pixels equal) the output would be $0$. This kernel measures the horizontal brightness change,
+which is exactly the image gradient $I_x$ that Lucas--Kanade will need later (Section~\ref{sec:lk}).
+\end{ex}
+
+\subsection{MobileNetV3-Small: a CNN built to be cheap}
+
+\begin{idea}
+MobileNetV3-Small (Howard et al., 2019) is designed for phones. It makes convolution cheaper with three tricks:
+\begin{enumerate}
+\item \textbf{Depthwise separable convolution.} A normal $3\times3$ convolution mixes space and channels at the same time.
+MobileNet splits it into (a) a \emph{depthwise} $3\times3$ filter applied to each channel on its own, then
+(b) a \emph{pointwise} $1\times1$ convolution that mixes channels. Same idea, far fewer weights.
+\item \textbf{Inverted residual block.} Expand the channels with a $1\times1$ conv, do the cheap depthwise $3\times3$,
+then project back down with a $1\times1$ conv. If the input and output shapes match, add a \emph{shortcut}
+(the input is added to the output), which makes deep networks easier to train.
+\item \textbf{Squeeze-and-Excitation (SE) and h-swish.} SE averages each channel to one number, passes those through a tiny
+network, and uses the result to re-weight the channels (``pay more attention to these channels'').
+h-swish is a cheap activation function, $x\cdot\text{ReLU6}(x+3)/6$.
+\end{enumerate}
+\end{idea}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  b/.style={draw,rounded corners,minimum height=0.9cm,align=center,font=\small,fill=blue!6},
+  arr/.style={-{Stealth[length=2mm]},thick}]
+\node[b,fill=gray!10] (in) {input\\$C$ ch.};
+\node[b,right=0.5cm of in] (e) {$1{\times}1$ conv\\expand to $tC$};
+\node[b,right=0.5cm of e] (d) {$3{\times}3$\\depthwise};
+\node[b,right=0.5cm of d,fill=orange!10] (se) {SE\\re-weight};
+\node[b,right=0.5cm of se] (p) {$1{\times}1$ conv\\project to $C$};
+\node[draw,circle,right=0.5cm of p,inner sep=1pt] (plus) {$+$};
+\node[b,fill=gray!10,right=0.5cm of plus] (out) {output\\$C$ ch.};
+\draw[arr] (in)--(e); \draw[arr] (e)--(d); \draw[arr] (d)--(se); \draw[arr] (se)--(p); \draw[arr] (p)--(plus); \draw[arr] (plus)--(out);
+\draw[arr] (in.north) -- ++(0,0.6) -| (plus.north) node[pos=0.25,above,font=\scriptsize]{shortcut (skip connection)};
+\end{tikzpicture}
+\caption{One inverted residual block. MobileNetV3-Small stacks 11 of these between a first convolution and a last $1\times1$ convolution.}
+\end{figure}
+
+\begin{ex}[: why depthwise separable convolution is cheaper]
+\textbf{Question.} A layer takes 16 input channels and produces 32 output channels with a $3\times3$ kernel.
+Count the weights for a normal convolution and for a depthwise separable one (ignore biases).
+
+\textbf{Step 1: Normal convolution.} Every output channel has its own $3\times3$ kernel for every input channel:
+$3\times3\times16\times32 = 4608$ weights.
+
+\textbf{Step 2: Depthwise part.} One $3\times3$ kernel per input channel: $3\times3\times16 = 144$ weights.
+
+\textbf{Step 3: Pointwise part.} A $1\times1$ conv from 16 to 32 channels: $16\times32 = 512$ weights.
+
+\textbf{Step 4: Compare.} Separable total $= 144 + 512 = 656$. Ratio $= 4608/656 \approx 7.0$.
+
+\textbf{Answer.} The separable version uses about 7 times fewer weights (and about 7 times fewer multiplications),
+which is why the whole classifier runs in about 4--6 ms per frame on a laptop GPU.
+\end{ex}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  s/.style={draw,rounded corners,align=center,font=\scriptsize,minimum height=1.05cm,fill=white},
+  arr/.style={-{Stealth[length=1.8mm]},thick}]
+\node[s,fill=gray!10] (a) {frame\\$224{\times}224{\times}3$};
+\node[s,right=0.35cm of a,fill=blue!6] (b) {13 conv stages\\(``features'')};
+\node[s,right=0.35cm of b] (c) {$7{\times}7{\times}576$\\feature map};
+\node[s,right=0.35cm of c] (d) {average\\pool $\to 576$};
+\node[s,right=0.35cm of d,fill=green!8] (e) {Linear $576{\to}1024$\\h-swish, dropout};
+\node[s,right=0.35cm of e,fill=green!8] (f) {Linear\\$1024{\to}3$};
+\node[s,right=0.35cm of f,fill=gray!10] (g) {3 logits};
+\foreach \u/\v in {a/b,b/c,c/d,d/e,e/f,f/g}{\draw[arr] (\u)--(\v);}
+\draw[decorate,decoration={brace,amplitude=5pt,mirror}] ($(b.south west)+(0,-0.1)$)--($(d.south east)+(0,-0.1)$)
+  node[midway,below=6pt,font=\scriptsize,align=center]{pretrained on ImageNet\\(927{,}008 weights)};
+\draw[decorate,decoration={brace,amplitude=5pt,mirror}] ($(e.south west)+(0,-0.1)$)--($(f.south east)+(0,-0.1)$)
+  node[midway,below=6pt,font=\scriptsize,align=center]{classifier head\\(the 3-class layer is new)};
+\end{tikzpicture}
+\caption{Shapes as a frame flows through our classifier. Total: 1{,}520{,}931 weights.}
+\end{figure}
+
+\subsection{Transfer learning, preprocessing and training}
+
+\begin{idea}
+\textbf{Transfer learning.} Instead of learning from zero, we start from MobileNetV3 trained on ImageNet
+(it already ``knows'' edges, textures, faces) and replace the final layer with a 3-class layer:
+\textbf{distracted, focused, neutral}. Then we train on a student-engagement dataset.
+
+\textbf{Preprocessing} must match training exactly: resize the shorter side to 256 px, crop the centre
+$224\times224$, scale pixels to $[0,1]$, then normalise each channel with ImageNet's mean
+$(0.485, 0.456, 0.406)$ and standard deviation $(0.229, 0.224, 0.225)$:
+\[ x_{\text{norm}} = \frac{x - \text{mean}}{\text{std}}. \]
+
+\textbf{Training} minimises \textbf{cross-entropy}, $L = -\log p_{\text{correct}}$, with the AdamW optimizer.
+The checkpoint with the best validation macro-F1 is saved as \code{best.pt} (it came from epoch 2).
+\end{idea}
+
+\begin{proj}
+The classifier is \textbf{frozen}: we never retrain it. Its job in this project is only to produce, for every frame,
+a probability that you are away. Any improvement we measure must therefore come from the new temporal and motion
+logic, not from a better network. This is what makes the comparison fair.
+\end{proj}
+
+\begin{chk}
+\textbf{Q:} Why is the last layer replaced, but the convolution stages are kept?\\
+\textbf{A:} The convolution stages learned general visual patterns from ImageNet that are still useful. Only the last layer
+is specific to ImageNet's 1000 classes, so it is swapped for a layer with our 3 classes.
+\end{chk}
+
+%=====================================================================
+\section{From scores to probabilities: logits, softmax, temperature, bias}\label{sec:softmax}
+%=====================================================================
+
+\begin{idea}
+The network outputs three raw scores called \textbf{logits}, $z = (z_d, z_f, z_n)$ for distracted, focused, neutral.
+\textbf{Softmax} turns them into probabilities:
+\[ p_k = \frac{e^{z_k}}{\sum_j e^{z_j}}. \]
+Every $p_k$ is positive and they add up to 1. A bigger logit means a bigger probability.
+
+The demo adjusts the logits before softmax in two ways:
+\begin{itemize}
+\item \textbf{Per-class bias} $b$: add a constant to each logit. Our demo uses $b=(+0.10,\ +0.50,\ -0.40)$,
+which pushes the model away from ``neutral'' (it tended to say neutral too often on webcam frames).
+\item \textbf{Temperature} $T$: divide by $T$. With $T<1$ the winner becomes more confident; with $T>1$ the output becomes flatter.
+\end{itemize}
+\[ p = \text{softmax}\!\left(\frac{z + b}{T}\right). \]
+\end{idea}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+\begin{axis}[ybar,bar width=12pt,width=11cm,height=5.6cm,ymin=0,ymax=0.72,
+  symbolic x coords={distracted,focused,neutral},xtick=data,ylabel={probability},
+  legend style={at={(1.03,0.5)},anchor=west,font=\small},enlarge x limits=0.25,
+  nodes near coords,nodes near coords style={font=\tiny},every node near coord/.append style={/pgf/number format/fixed,/pgf/number format/precision=2}]
+\addplot[fill=copy!40] coordinates {(distracted,0.2693) (focused,0.4018) (neutral,0.3289)};
+\addplot[fill=sig!50] coordinates {(distracted,0.2120) (focused,0.4718) (neutral,0.3162)};
+\addplot[fill=sig] coordinates {(distracted,0.1483) (focused,0.5627) (neutral,0.2889)};
+\legend{$T=2.0$,$T=1.0$,$T=0.6$}
+\end{axis}
+\end{tikzpicture}
+\caption{The same logits $z=(1.2,\,2.0,\,1.6)$ with three temperatures (no bias). Lower $T$ sharpens the winner. The ranking never changes.}
+\end{figure}
+
+\begin{ex}[: softmax with bias and temperature]
+\textbf{Question.} The network outputs $z = (1.2,\ 2.0,\ 1.6)$ for (distracted, focused, neutral).
+Compute the probabilities (a) with plain softmax and (b) with the demo's settings $b=(0.10,\ 0.50,\ -0.40)$ and $T=0.6$.
+
+\textbf{(a) Step 1: Exponentiate.} $e^{1.2}=3.320$, $e^{2.0}=7.389$, $e^{1.6}=4.953$.
+
+\textbf{(a) Step 2: Add them.} $3.320+7.389+4.953 = 15.662$.
+
+\textbf{(a) Step 3: Divide each by the sum.} $p = (3.320/15.662,\ 7.389/15.662,\ 4.953/15.662) = (0.212,\ 0.472,\ 0.316)$.
+
+\textbf{(b) Step 1: Add the bias.} $z+b = (1.2+0.1,\ 2.0+0.5,\ 1.6-0.4) = (1.3,\ 2.5,\ 1.2)$.
+
+\textbf{(b) Step 2: Divide by $T=0.6$.} $(1.3/0.6,\ 2.5/0.6,\ 1.2/0.6) = (2.167,\ 4.167,\ 2.000)$.
+
+\textbf{(b) Step 3: Exponentiate.} $e^{2.167}=8.729$, $e^{4.167}=64.500$, $e^{2.000}=7.389$. Sum $=80.618$.
+
+\textbf{(b) Step 4: Divide.} $p = (8.729/80.618,\ 64.500/80.618,\ 7.389/80.618) = (0.108,\ 0.800,\ 0.092)$.
+
+\textbf{Interpretation.} ``Focused'' went from 47\% to 80\%. The bias lowered neutral and the low temperature sharpened the result.
+In our binary project, $p(\text{away}) = p_d = 0.108$ for this frame.
+\end{ex}
+
+\begin{trap}
+In the code the bias is added \emph{before} dividing by the temperature: \code{softmax((logits + bias) / temp)}.
+Doing it in the other order gives different numbers. Also, temperature alone never changes which class wins; bias can.
+\end{trap}
+
+\begin{proj}
+\textbf{Binary mapping.} The project only asks ``on-screen or away?''. We define
+$p_t(\text{away}) = p_d$ (distracted) and $p_t(\text{on-screen}) = p_f + p_n$ (focused + neutral).
+\end{proj}
+
+%=====================================================================
+\section{How good is the classifier? Confusion matrix, precision, recall, F1}\label{sec:metrics}
+%=====================================================================
+
+\begin{idea}
+A \textbf{confusion matrix} counts, for every true class (row), how many images were predicted as each class (column).
+The diagonal holds the correct predictions.
+For a class $c$:
+\[
+\text{Precision}_c = \frac{TP}{TP+FP}, \qquad
+\text{Recall}_c = \frac{TP}{TP+FN}, \qquad
+F1_c = \frac{2\,P\,R}{P+R}.
+\]
+\textbf{Precision}: ``when I say $c$, how often am I right?'' (column view).
+\textbf{Recall}: ``of all real $c$, how many did I catch?'' (row view).
+\textbf{Macro-F1} is the plain average of $F1_c$ over the classes, so every class counts equally.
+\end{idea}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[scale=1.05]
+\foreach \r/\c/\v in {0/0/246,0/1/0,0/2/30,1/0/0,1/1/178,1/2/9,2/0/0,2/1/0,2/2/80}{
+  \pgfmathsetmacro{\s}{min(85,\v/246*85)}
+  \fill[sig!\s] (\c*1.6,-\r*0.9) rectangle ++(1.6,-0.9);
+  \pgfmathsetmacro{\w}{\v>120 ? 1 : 0}
+  \ifdim\w pt=1pt \node[white,font=\bfseries] at (\c*1.6+0.8,-\r*0.9-0.45) {\v};
+  \else \node[font=\bfseries] at (\c*1.6+0.8,-\r*0.9-0.45) {\v}; \fi}
+\draw[gray] (0,0) grid[xstep=1.6,ystep=0.9] (4.8,-2.7);
+\foreach \n/\i in {distracted/0,focused/1,neutral/2}{
+  \node[font=\small,anchor=east] at (-0.1,-\i*0.9-0.45) {\n};
+  \node[font=\small] at (\i*1.6+0.8,0.3) {\n};}
+\node[font=\small,rotate=90] at (-2.0,-1.35) {true class};
+\node[font=\small] at (2.4,0.8) {predicted class};
+\end{tikzpicture}
+\caption{Our classifier's validation confusion matrix (from the README). Every mistake goes into the ``neutral'' column.}
+\end{figure}
+
+\begin{ex}[: reading our confusion matrix]
+\textbf{Question.} From the matrix above, compute precision, recall and F1 for \emph{distracted} and for \emph{neutral},
+and the macro-F1 (focused has $F1 = 0.975$).
+
+\textbf{Step 1: Distracted precision (column).} The distracted column is $246, 0, 0$. All 246 predictions are correct: $P = 246/246 = 1.00$.
+
+\textbf{Step 2: Distracted recall (row).} The distracted row is $246, 0, 30$, total 276. $R = 246/276 = 0.891$.
+
+\textbf{Step 3: Distracted F1.} $F1 = 2(1.00)(0.891)/(1.00+0.891) = 1.782/1.891 = 0.943$.
+
+\textbf{Step 4: Neutral precision.} Neutral column: $30, 9, 80$, total 119. $P = 80/119 = 0.672$.
+
+\textbf{Step 5: Neutral recall.} Neutral row: $0, 0, 80$, total 80. $R = 80/80 = 1.00$.
+
+\textbf{Step 6: Neutral F1.} $F1 = 2(0.672)(1.00)/(0.672+1.00) = 1.345/1.672 = 0.804$.
+
+\textbf{Step 7: Macro-F1.} $(0.943 + 0.975 + 0.804)/3 = 2.722/3 = 0.907$.
+
+\textbf{Note.} The README (and the checkpoint file) report macro-F1 $=0.918$, but this matrix gives $0.907$.
+The gap is too big to be rounding, so the two numbers probably come from different evaluation runs (for example with and without
+the neutral threshold). Check this before quoting either number in the report.
+What matters for us: 30 truly distracted images were called neutral. For look-away detection, those are \emph{missed} look-aways.
+\end{ex}
+
+\begin{idea}
+\textbf{Overfitting and domain shift.} A validation score of 0.92 only tells us how the model does on images that look like
+its training data. The engagement dataset was small and had little variation (people, lighting, camera angles).
+Your webcam is different. So the model is likely to be less reliable in the live demo than the 0.92 suggests, and its
+frame-by-frame answers will flicker. We accept this and \textbf{do not retrain}: the project measures how much
+\emph{temporal} logic can rescue a fixed, imperfect classifier.
+\end{idea}
+
+\begin{trap}
+High accuracy on single \emph{images} says nothing about how stable the answer is over \emph{time}. A model that is right
+90\% of the time on random frames can still produce a false switch every few seconds on video. That is why we need
+event-based metrics (Section~\ref{sec:eval}), not just F1.
+\end{trap}
+
+%=====================================================================
+\section{The flicker problem and the baseline: EMA and hysteresis}\label{sec:smooth}
+%=====================================================================
+
+\begin{idea}
+Per-frame decisions flicker: one blurry frame, a blink or a shadow can flip the label for a frame or two.
+Each flip looks like ``you looked away'' even though you didn't. These are \textbf{false switches}.
+The existing demo fights this with two classic tools.
+
+\textbf{1. Exponential Moving Average (EMA).} Keep a running value $q_t$ that moves only part of the way toward each new frame:
+\[ q_t = s\,q_{t-1} + (1-s)\,p_t, \qquad 0 \le s < 1. \]
+$s$ is the smoothing factor (\code{--smooth} in the code). Big $s$ = very smooth but slow; $s=0$ = no smoothing.
+
+\textbf{2. Hysteresis.} Use two thresholds: switch to ``away'' only when $q_t > \theta_{\text{hi}}$,
+and switch back only when $q_t < \theta_{\text{lo}}$, with $\theta_{\text{lo}} < \theta_{\text{hi}}$.
+In between, keep the previous label. A value hovering around $0.5$ can no longer flip the label back and forth.
+\end{idea}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=15cm,height=5.4cm,xmin=0,xmax=6,ymin=0,ymax=1,xlabel={time (s)},ylabel={$p(\text{away})$},
+  legend style={at={(0.5,-0.32)},anchor=north,font=\scriptsize,legend columns=4},
+  grid=major,grid style={copy!25}]
+\fill[bad!8] (axis cs:2,0) rectangle (axis cs:4,1);
+\addplot[copy,thin,mark=*,mark size=0.6pt] table{raw.dat};
+\addplot[sig,very thick] table{emab.dat};
+\addplot[dashed,black] coordinates {(0,0.6)(6,0.6)};
+\addplot[dotted,black,thick] coordinates {(0,0.4)(6,0.4)};
+\legend{raw classifier $p_t$,baseline EMA $q_t$ ($s=0.7$),$\theta_{\text{hi}}=0.6$,$\theta_{\text{lo}}=0.4$}
+\node[font=\scriptsize,bad] at (axis cs:3,0.95) {truly away};
+\node[font=\scriptsize,align=center,fill=white] at (axis cs:0.55,0.85) {flicker};
+\node[font=\scriptsize,align=center,fill=white] at (axis cs:3.05,0.08) {blur dip};
+\end{axis}
+\end{tikzpicture}
+\caption{\textbf{Synthetic illustration} (made-up data, not results). Raw per-frame probabilities flicker. The EMA (blue) is smoother,
+but with $s=0.7$ a 4-frame flicker still crosses $0.6$, and a 4-frame dip still falls below $0.4$: both cause false switches.}
+\label{fig:baseline}
+\end{figure}
+
+\begin{ex}[: EMA by hand]
+\textbf{Question.} $s=0.7$. The raw probabilities for 9 frames are $0.1, 0.1, 0.9, 0.1, 0.1, 0.9, 0.9, 0.9, 0.9$.
+Frame 3 is a one-frame glitch; from frame 6 you really look away. Compute $q_t$ (start with $q_1=p_1$) and find when $q_t>0.5$.
+
+\textbf{Step 1: Write the rule.} $q_t = 0.7\,q_{t-1} + 0.3\,p_t$.
+
+\textbf{Step 2: Go frame by frame.}
+
+\begin{center}
+\begin{tabular}{cccl}
+\toprule
+$t$ & $p_t$ & calculation & $q_t$ \\
+\midrule
+1 & 0.1 & start & 0.100 \\
+2 & 0.1 & $0.7(0.100)+0.3(0.1)$ & 0.100 \\
+3 & 0.9 & $0.7(0.100)+0.3(0.9) = 0.070+0.270$ & 0.340 \\
+4 & 0.1 & $0.7(0.340)+0.3(0.1) = 0.238+0.030$ & 0.268 \\
+5 & 0.1 & $0.7(0.268)+0.3(0.1) = 0.188+0.030$ & 0.218 \\
+6 & 0.9 & $0.7(0.218)+0.3(0.9) = 0.152+0.270$ & 0.422 \\
+7 & 0.9 & $0.7(0.422)+0.3(0.9) = 0.296+0.270$ & \textbf{0.566} \\
+8 & 0.9 & $0.7(0.566)+0.3(0.9) = 0.396+0.270$ & 0.666 \\
+9 & 0.9 & $0.7(0.666)+0.3(0.9) = 0.466+0.270$ & 0.736 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Step 3: Read the result.} The glitch at frame 3 only pushes $q$ up to $0.34$: it is filtered out.
+The real look-away starts at frame 6 but $q$ first passes $0.5$ at frame 7: a \textbf{1-frame delay} (33 ms at 30 FPS).
+\end{ex}
+
+\begin{ex}[: the price of smoothing]
+\textbf{Question.} $q$ sits at 0 and the raw probability jumps to 1 and stays there. How many frames until $q>0.5$ for $s=0.7$ and $s=0.9$?
+
+\textbf{Step 1: Solve the recursion.} With $q_0=0$ and $p_t=1$: $q_1 = 1-s$, $q_2 = 1-s^2$, and in general $q_n = 1 - s^n$.
+
+\textbf{Step 2: Set up the inequality.} $1 - s^n > 0.5 \iff s^n < 0.5 \iff n > \ln 0.5 / \ln s$ (the sign flips because $\ln s<0$).
+
+\textbf{Step 3: $s=0.7$.} $\ln 0.5/\ln 0.7 = -0.693/-0.357 = 1.94$, so $n=2$ frames (67 ms).
+
+\textbf{Step 4: $s=0.9$.} $\ln 0.5/\ln 0.9 = -0.693/-0.105 = 6.58$, so $n=7$ frames (233 ms).
+
+\textbf{Conclusion.} Stronger smoothing rejects more flicker but makes every real switch slower. With a fixed $s$
+there is always a trade-off. \emph{Breaking this trade-off is the whole point of the project.}
+\end{ex}
+
+\begin{proj}
+What the demo code (\code{demo/app.py}) really does is slightly different from textbook hysteresis:
+it keeps the previous label unless the new label's confidence is at least the previous confidence plus a margin
+\code{SWITCH = 0.05}. It also has a ``neutral tie-break'': if neutral wins by less than \code{tie\_eps = 0.05},
+the second-best class is chosen instead. In Phase~1 this exact logic is moved into \code{focusedai/policies.py} as
+the \code{EmaHysteresis} baseline, unchanged, so we compare against what the demo really does.
+\end{proj}
+
+\begin{chk}
+\textbf{Q:} If you raise $\theta_{\text{hi}}$ from 0.6 to 0.7, what happens to false switches and to delay?\\
+\textbf{A:} Fewer false switches (glitches must be bigger to cross), but real look-aways are detected later (and weak ones may be missed).
+\end{chk}
+
+%=====================================================================
+\section{Optical flow: measuring motion between two frames}\label{sec:flow}
+%=====================================================================
+
+\begin{idea}
+\textbf{Optical flow} is the apparent motion of image brightness from one frame to the next. For a point it is a vector
+$(u,v)$ in pixels per frame: $u$ is sideways motion, $v$ is up/down motion.
+
+\textbf{Brightness constancy assumption.} A small patch keeps its brightness while it moves:
+\[ I(x+u,\ y+v,\ t+1) = I(x,y,t). \]
+\textbf{Linearise it} with a first-order Taylor expansion (valid when the motion is small):
+\[ I(x+u,y+v,t+1) \approx I(x,y,t) + I_x u + I_y v + I_t, \]
+where $I_x = \partial I/\partial x$, $I_y=\partial I/\partial y$ are the spatial gradients (like the Sobel output)
+and $I_t$ is the change in time (frame $t+1$ minus frame $t$). Setting the two sides equal gives the
+\textbf{optical flow constraint (OFC)}:
+\[ \boxed{\,I_x\,u + I_y\,v + I_t = 0\,} \]
+One equation, two unknowns ($u$ and $v$). One pixel alone cannot tell us the motion. We need more equations.
+\end{idea}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+\begin{scope}
+\draw[thick] (0,0) rectangle (4,3);
+\fill[sig!60] (1,1) rectangle (1.8,1.8);
+\node[font=\small] at (2,-0.4) {frame $t$};
+\end{scope}
+\begin{scope}[xshift=5cm]
+\draw[thick] (0,0) rectangle (4,3);
+\fill[sig!15,dashed] (1,1) rectangle (1.8,1.8);
+\draw[sig,dashed] (1,1) rectangle (1.8,1.8);
+\fill[sig!60] (2.2,1.5) rectangle (3.0,2.3);
+\draw[-{Stealth},very thick,flow] (1.4,1.4)--(2.6,1.9) node[midway,above left,font=\small]{$(u,v)$};
+\node[font=\small] at (2,-0.4) {frame $t+1$};
+\end{scope}
+\begin{scope}[xshift=10.6cm,yshift=1.5cm]
+\draw[thick] (0,0) circle (1.3);
+\clip (0,0) circle (1.3);
+\fill[sig!50] (-2,-2) -- (2,2) -- (2,-2) -- cycle;
+\end{scope}
+\begin{scope}[xshift=10.6cm,yshift=1.5cm]
+\draw[-{Stealth},very thick,bad] (0,0)--(1.1,0) node[right,font=\scriptsize]{true};
+\draw[-{Stealth},very thick,good] (0,0)--(0.55,-0.55) node[below,font=\scriptsize]{seen};
+\node[font=\small] at (0,-1.8) {aperture problem};
+\end{scope}
+\end{tikzpicture}
+\caption{Left: brightness constancy, the same patch appears shifted by $(u,v)$ in the next frame. Right: the aperture problem. Through a small window on a straight edge, the true motion (red) cannot be told apart from motion perpendicular to the edge (green).}
+\end{figure}
+
+\begin{idea}
+\textbf{The aperture problem.} On a straight edge, sliding \emph{along} the edge changes nothing you can see.
+So from the OFC you can only recover the part of the motion \emph{across} the edge (the ``normal flow'').
+To get both $u$ and $v$ you need a patch with gradients in \emph{two} different directions: a \textbf{corner} or textured spot.
+\end{idea}
+
+\begin{trap}
+The Taylor step only holds for \emph{small} motions (about 1--2 pixels). A fast head turn can move features 10--40 pixels between frames.
+Plain Lucas--Kanade fails there; image pyramids fix it (Section~\ref{sec:lkpractice}).
+Brightness constancy also breaks when lighting changes or when your auto-exposure kicks in.
+\end{trap}
+
+%=====================================================================
+\section{Lucas--Kanade: solving for motion in a small window}\label{sec:lk}
+%=====================================================================
+
+\begin{idea}
+\textbf{Lucas--Kanade (LK)}, 1981: assume all pixels in a small window (for example $15\times15$) around the point move
+\emph{together} with the same $(u,v)$. Each pixel $i$ gives one OFC equation, so we get many equations for 2 unknowns:
+\[
+\underbrace{\begin{bmatrix} I_{x,1} & I_{y,1}\\ I_{x,2} & I_{y,2} \\ \vdots & \vdots \\ I_{x,n} & I_{y,n}\end{bmatrix}}_{A}
+\begin{bmatrix} u\\ v\end{bmatrix}
+= \underbrace{-\begin{bmatrix} I_{t,1}\\ I_{t,2}\\ \vdots\\ I_{t,n}\end{bmatrix}}_{b}.
+\]
+Too many equations to satisfy all of them exactly, so we take the \textbf{least-squares} solution, which solves the
+\textbf{normal equations} $A^\top A\,\mathbf{d} = A^\top b$:
+\[
+\underbrace{\begin{bmatrix} \sum I_x^2 & \sum I_x I_y \\ \sum I_x I_y & \sum I_y^2 \end{bmatrix}}_{A^\top A\ \text{(structure tensor)}}
+\begin{bmatrix} u\\ v\end{bmatrix}
+= \begin{bmatrix} -\sum I_x I_t \\ -\sum I_y I_t \end{bmatrix}.
+\]
+This $2\times2$ system can be solved only if $A^\top A$ is invertible, i.e.\ both of its eigenvalues are clearly above zero.
+\end{idea}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+\foreach \k/\name/\lab in {0/flat/{$\lambda_1\approx\lambda_2\approx0$\\no gradients: unsolvable},1/edge/{$\lambda_1\gg\lambda_2\approx0$\\aperture problem},2/corner/{$\lambda_1,\lambda_2$ both large\\good to track}}{
+\begin{scope}[xshift=\k*5cm]
+\draw[thick] (0,0) rectangle (2.4,2.4);
+\ifnum\k=1 \fill[sig!50] (1.2,0) rectangle (2.4,2.4); \fi
+\ifnum\k=2 \fill[sig!50] (1.2,0) rectangle (2.4,1.2); \fi
+\ifnum\k=0 \fill[sig!12] (0,0) rectangle (2.4,2.4); \fi
+\node[font=\small\bfseries] at (1.2,2.75) {\name};
+\node[font=\scriptsize,align=center] at (1.2,-0.6) {\lab};
+\end{scope}}
+\end{tikzpicture}
+\caption{The eigenvalues $\lambda_1\ge\lambda_2$ of the structure tensor tell you whether a window can be tracked.}
+\label{fig:eig}
+\end{figure}
+
+\begin{idea}
+\textbf{Good features to track (Shi--Tomasi, 1994).} Since LK needs both eigenvalues to be large, pick the points where the
+\emph{smaller} eigenvalue $\lambda_2$ is largest. Those are corners: eye corners, nostrils, mouth corners, eyebrow ends,
+glasses frames. OpenCV does this with \code{cv2.goodFeaturesToTrack}.
+\end{idea}
+
+\begin{ex}[: Lucas--Kanade with five pixels]
+\textbf{Question.} A window has 5 pixels with these gradients:
+
+\begin{center}
+\begin{tabular}{cccc}
+\toprule
+pixel & $I_x$ & $I_y$ & $I_t$ \\
+\midrule
+1 & 1 & 0 & $-1.0$ \\
+2 & 0 & 1 & $-0.5$ \\
+3 & 1 & 1 & $-1.5$ \\
+4 & 2 & 1 & $-2.5$ \\
+5 & 1 & 2 & $-2.0$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+Find the flow $(u,v)$ and say whether this window is good to track.
+
+\textbf{Step 1: Fill the structure tensor.}
+$\sum I_x^2 = 1+0+1+4+1 = 7$.
+$\sum I_xI_y = 0+0+1+2+2 = 5$.
+$\sum I_y^2 = 0+1+1+1+4 = 7$.
+So $A^\top A = \begin{bmatrix}7&5\\5&7\end{bmatrix}$.
+
+\textbf{Step 2: Fill the right-hand side.}
+$-\sum I_xI_t = -(1(-1)+0+1(-1.5)+2(-2.5)+1(-2)) = -(-1-1.5-5-2) = 9.5$.
+$-\sum I_yI_t = -(0+1(-0.5)+1(-1.5)+1(-2.5)+2(-2)) = -(-0.5-1.5-2.5-4) = 8.5$.
+
+\textbf{Step 3: Solve the $2\times2$ system with Cramer's rule.}
+$\det = 7\cdot7 - 5\cdot5 = 24$.
+$u = (7\cdot9.5 - 5\cdot8.5)/24 = (66.5-42.5)/24 = 1.0$.
+$v = (7\cdot8.5 - 5\cdot9.5)/24 = (59.5-47.5)/24 = 0.5$.
+
+\textbf{Step 4: Check one pixel.} Pixel 4: $I_xu + I_yv + I_t = 2(1) + 1(0.5) - 2.5 = 0$. \checkmark
+
+\textbf{Step 5: Is it trackable?} Eigenvalues of $\begin{bmatrix}7&5\\5&7\end{bmatrix}$ are $7\pm5$, i.e.\ $12$ and $2$.
+The smaller one ($\lambda_2=2$) is clearly above zero, so the system is well conditioned. Its Shi--Tomasi score is 2.
+
+\textbf{Answer.} The window moved $1$ pixel right and $0.5$ pixel down between the frames.
+\end{ex}
+
+\begin{trap}
+In image coordinates $y$ points \emph{down}. A positive $v$ means the point moved \emph{down} the screen
+(for example, looking down at a phone), not up.
+\end{trap}
+
+%=====================================================================
+\section{Making Lucas--Kanade work on real video}\label{sec:lkpractice}
+%=====================================================================
+
+\subsection{Image pyramids: coarse to fine}
+\begin{idea}
+LK only works for motions of about 1--3 pixels. Fix: build a \textbf{pyramid}, halving the image size at each level.
+A 16-pixel motion at full size is 8 px at level 1, 4 px at level 2, 2 px at level 3. Track at the smallest level first,
+then use that guess as the starting point at the next level up, refining each time.
+OpenCV's \code{calcOpticalFlowPyrLK} does this; \code{maxLevel=3} means 4 levels (0--3).
+\end{idea}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+\foreach \l/\w/\h/\m in {0/4.8/3.6/16,1/2.4/1.8/8,2/1.2/0.9/4,3/0.6/0.45/2}{
+  \pgfmathsetmacro{\xx}{\l*0}
+  \draw[thick,fill=blue!\the\numexpr 5+\l*8\relax] (-\w/2,\l*1.3+0.0) rectangle (\w/2,\l*1.3+0.0+0.9*\w/4.8);
+  \node[font=\scriptsize,anchor=west] at (2.7,\l*1.3+0.2) {level \l: motion $\approx \m$ px};}
+\draw[-{Stealth},thick,flow] (-3.2,4.3)--(-3.2,0.2) node[midway,left,font=\scriptsize,align=right]{start here,\\refine downward};
+\end{tikzpicture}
+\caption{An image pyramid. Large motions become small at the coarse levels, where LK's small-motion assumption holds.}
+\end{figure}
+
+\subsection{Forward--backward check: throwing away bad tracks}
+\begin{idea}
+Some points get lost (occluded by a hand, blurred, or sliding along an edge). To catch them, track each point
+\textbf{forward} from frame $t$ to $t+1$, then track the result \textbf{backward} to frame $t$.
+A good track comes back to where it started. The \textbf{forward--backward error} is the distance between the start and the return:
+\[ e_{FB} = \lVert \mathbf{p}_0 - \mathbf{p}_0' \rVert. \]
+Keep the point if $e_{FB}$ is below about 1 pixel; otherwise drop it.
+\end{idea}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+\fill (0,0) circle (2.5pt) node[below left,font=\small]{$\mathbf{p}_0$};
+\fill (4,1) circle (2.5pt) node[above right,font=\small]{$\mathbf{p}_1$};
+\draw[-{Stealth},thick,sig] (0,0) to[bend left=15] node[above,font=\scriptsize]{forward} (4,1);
+\draw[-{Stealth},thick,flow] (4,1) to[bend left=15] node[below,font=\scriptsize]{backward} (0.75,-0.75);
+\draw[fill=white] (0.75,-0.75) circle (2.5pt);
+\node[font=\small,right] at (0.85,-0.8) {$\mathbf{p}_0'$};
+\draw[bad,thick,{Stealth[length=1.5mm]}-{Stealth[length=1.5mm]}] (0.08,-0.1)--(0.66,-0.67);
+\node[bad,font=\scriptsize,left] at (0.3,-0.45) {$e_{FB}$};
+\end{tikzpicture}
+\caption{The forward--backward check. Reliable points return close to where they started.}
+\end{figure}
+
+\begin{ex}[: forward--backward filtering]
+\textbf{Question.} Two points start at $(100, 80)$. After forward then backward tracking, point A returns to $(100.4, 80.3)$
+and point B returns to $(103, 82)$. With a 1-pixel limit, which ones do we keep?
+
+\textbf{Step 1: Point A.} $e_{FB} = \sqrt{0.4^2 + 0.3^2} = \sqrt{0.16+0.09} = \sqrt{0.25} = 0.5$ px. Below 1: \textbf{keep}.
+
+\textbf{Step 2: Point B.} $e_{FB} = \sqrt{3^2+2^2} = \sqrt{13} = 3.61$ px. Above 1: \textbf{drop}.
+\end{ex}
+
+\begin{idea}
+\textbf{Re-detection.} Points get dropped over time. Every $N$ frames (or when too few points survive) we run the face
+detector and \code{goodFeaturesToTrack} again to refill the set. Shi--Tomasi corners + pyramidal LK + re-detection
+together is the classic \textbf{KLT tracker} (Kanade--Lucas--Tomasi).
+\end{idea}
+
+%=====================================================================
+\section{Finding the face: Haar cascades}\label{sec:haar}
+%=====================================================================
+
+\begin{idea}
+We only want to track points \emph{on the face}, not on the background. The \textbf{Viola--Jones / Haar cascade} detector (2001)
+finds faces fast:
+\begin{itemize}
+\item \textbf{Haar features}: the sum of pixels in a white rectangle minus the sum in a black rectangle. Example: the eye band is darker than the cheeks below it.
+\item \textbf{Integral image}: a table where each entry is the sum of all pixels above and to the left. Any rectangle sum then takes just 4 lookups.
+\item \textbf{Cascade}: a chain of increasingly strict tests. Most non-face windows are rejected by the first cheap tests, so it is fast.
+\end{itemize}
+It works best on frontal faces. That matters for us: when you turn your head far, the detector may \emph{lose} the face,
+and ``face lost'' is itself evidence that you looked away.
+\end{idea}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+\draw[thick] (0,0) ellipse (1.4 and 1.8);
+\fill[black!75] (-1.05,0.25) rectangle (1.05,0.75);
+\fill[white,draw=black] (-1.05,-0.25) rectangle (1.05,0.25);
+\node[font=\scriptsize,white] at (0,0.5) {darker eye band};
+\node[font=\scriptsize] at (0,0.0) {brighter cheeks};
+\draw[thick] (-0.3,-0.9) arc (200:340:0.32);
+\node[font=\small] at (0,-2.3) {Haar feature};
+\node[font=\small] at (4.6,0) {$\begin{bmatrix}1&2&3\\4&5&6\\7&8&9\end{bmatrix}$};
+\node[font=\small] at (4.6,-1.4) {image};
+\draw[-{Stealth},thick] (5.6,0)--(6.6,0);
+\begin{scope}[xshift=6.9cm,yshift=0.9cm]
+\foreach \r/\row in {0/{1,3,6},1/{5,12,21},2/{12,27,45}}{
+  \foreach \v [count=\c from 0] in \row {\draw (\c*0.8,-\r*0.6) rectangle ++(0.8,-0.6); \node[font=\small] at (\c*0.8+0.4,-\r*0.6-0.3) {\v};}}
+\node[font=\small] at (1.2,-2.3) {integral image $S$};
+\end{scope}
+\end{tikzpicture}
+\caption{Left: a Haar feature compares a dark rectangle with a bright one. Right: an integral image, where each cell is the sum of everything above-left of it (inclusive).}
+\end{figure}
+
+\begin{ex}[: a rectangle sum with an integral image]
+\textbf{Question.} For the image $\begin{bmatrix}1&2&3\\4&5&6\\7&8&9\end{bmatrix}$, find the sum of the bottom-right $2\times2$ block ($5,6,8,9$) using the integral image $S$ above.
+
+\textbf{Step 1: Recall the rule.} Sum of a rectangle = $S(\text{bottom-right}) - S(\text{above it}) - S(\text{left of it}) + S(\text{diagonal above-left})$.
+
+\textbf{Step 2: Read the four values.} Bottom-right $=45$. The cell above the block (row 0, col 2) $=6$.
+The cell left of the block (row 2, col 0) $=12$. The diagonal cell (row 0, col 0) $=1$.
+
+\textbf{Step 3: Combine.} $45 - 6 - 12 + 1 = 28$.
+
+\textbf{Step 4: Check directly.} $5+6+8+9 = 28$. \checkmark\ Four lookups, no matter how big the rectangle is.
+\end{ex}
+
+%=====================================================================
+\section{From tracked points to head-motion features}\label{sec:features}
+%=====================================================================
+
+\begin{idea}
+LK gives us a flow vector $(dx_i, dy_i)$ for each surviving point $i$ on the face. We summarise them into a few numbers per frame:
+\begin{enumerate}
+\item \textbf{Median flow} $(\tilde{u}, \tilde{v})$: the median of all $dx_i$ and of all $dy_i$. We use the median because a few bad tracks cannot drag it far.
+\item \textbf{Normalised motion magnitude}: $m_t = \sqrt{\tilde{u}^2+\tilde{v}^2}\,/\,w_{\text{face}}$, where $w_{\text{face}}$ is the face-box width.
+Dividing by face size makes the number the same whether you sit close to or far from the camera. Unit: face widths per frame.
+\item \textbf{Cumulative displacement}: the sum of median flows since the last stable on-screen moment. A head that has turned far
+and stayed turned has a large cumulative displacement even after the motion stops.
+\item \textbf{Tracked fraction}: the share of points that survived the forward--backward check. It drops sharply during fast turns and occlusions.
+\item \textbf{Face lost}: 1 if the detector cannot find a face, else 0.
+\end{enumerate}
+\end{idea}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+\foreach \k/\title in {0/{head still},1/{head turning}}{
+\begin{scope}[xshift=\k*6.5cm]
+\draw[thick] (0,0) ellipse (1.5 and 1.95);
+\draw[thick] (-0.55,0.45) ellipse (0.28 and 0.13); \draw[thick] (0.55,0.45) ellipse (0.28 and 0.13);
+\draw[thick] (0,0.2)--(-0.12,-0.35)--(0.1,-0.35);
+\draw[thick] (-0.45,-0.85) arc (200:340:0.48);
+\node[font=\small\bfseries] at (0,2.35) {\title};
+\foreach \x/\y in {-0.83/0.45,-0.27/0.45,0.27/0.45,0.83/0.45,-0.12/-0.35,0.1/-0.35,-0.45/-0.85,0.45/-0.85,-0.6/0.78,0.6/0.78}{
+  \fill[flow] (\x,\y) circle (1.6pt);
+  \ifnum\k=1 \draw[-{Stealth[length=1.5mm]},flow,thick] (\x,\y)--++(0.55,0.03); \fi
+  \ifnum\k=0 \draw[-{Stealth[length=1.2mm]},flow] (\x,\y)--++(0.05,-0.03); \fi}
+\ifnum\k=1 \draw[-{Stealth[length=1.5mm]},bad,thick] (0.83,0.45)--++(-0.4,-0.6); \node[bad,font=\scriptsize,anchor=west] at (1.6,-0.2) {outlier}; \fi
+\end{scope}}
+\end{tikzpicture}
+\caption{Tracked points (orange). Still head: tiny, random flows. Turning head: most points move together; the median ignores the occasional bad track (red).}
+\end{figure}
+
+\begin{ex}[: median flow with an outlier]
+\textbf{Question.} Six points on a 150-px-wide face have $dx = (5.8, 6.1, 6.0, 5.9, 18.0, 6.2)$ and
+$dy = (0.4, 0.3, 0.5, 0.2, -9.0, 0.4)$. Point 5 is a bad track. Compute the mean and median flow, the normalised magnitude,
+and the magnitude in face widths per second at 30 FPS.
+
+\textbf{Step 1: Means.} $\bar{dx} = (5.8+6.1+6.0+5.9+18.0+6.2)/6 = 48.0/6 = 8.0$.
+$\bar{dy} = (0.4+0.3+0.5+0.2-9.0+0.4)/6 = -7.2/6 = -1.2$.
+
+\textbf{Step 2: Medians.} Sorted $dx$: $5.8, 5.9, 6.0, 6.1, 6.2, 18.0$; median $=(6.0+6.1)/2 = 6.05$.
+Sorted $dy$: $-9.0, 0.2, 0.3, 0.4, 0.4, 0.5$; median $=(0.3+0.4)/2 = 0.35$.
+
+\textbf{Step 3: Compare.} The mean says ``8 px right and 1.2 px up''. The median says ``6 px right and slightly down'', which matches the 5 good points.
+The single outlier moved the mean by 2 px; it barely moved the median.
+
+\textbf{Step 4: Magnitude.} $\sqrt{6.05^2 + 0.35^2} = \sqrt{36.60+0.12} = 6.06$ px per frame.
+
+\textbf{Step 5: Normalise.} $m_t = 6.06/150 = 0.0404$ face widths per frame.
+
+\textbf{Step 6: Per second.} $0.0404 \times 30 = 1.21$ face widths per second, a clear, fast sideways head turn.
+\end{ex}
+
+%=====================================================================
+\section{Fusion: the new FlowGated policy}\label{sec:fusion}
+%=====================================================================
+
+\begin{idea}
+\textbf{Late fusion}: we do not feed the motion into the network (that would be \emph{early} fusion and would require retraining).
+We combine the \emph{outputs}: the classifier's $p_t(\text{away})$ and the motion features $m_t$, using simple rules.
+
+\textbf{Key insight.} A real look-away almost always comes with visible head motion. A flicker in the classifier almost never does.
+So we let motion decide \emph{how quickly the label is allowed to change}:
+\begin{itemize}
+\item \textbf{Head still} ($m_t < \tau_m$): smooth heavily ($s_{\text{slow}}$, e.g.\ 0.9) and keep a wide hysteresis gap (e.g.\ 0.4 / 0.6).
+Classifier flicker cannot get through.
+\item \textbf{Head moving} ($m_t \ge \tau_m$): smooth lightly ($s_{\text{fast}}$, e.g.\ 0.3) and close the gap (0.5 / 0.5).
+A real turn is accepted almost immediately.
+\item \textbf{Face lost} or a large \textbf{cumulative displacement}: count it as direct evidence of ``away''.
+\end{itemize}
+\[
+s_t = \begin{cases} s_{\text{fast}} & \text{if } m_t \ge \tau_m \\ s_{\text{slow}} & \text{otherwise}\end{cases},
+\qquad q_t = s_t\,q_{t-1} + (1-s_t)\,p_t .
+\]
+The numbers $\tau_m$, $s_{\text{fast}}$, $s_{\text{slow}}$ and the thresholds are \emph{placeholders}: they will be tuned on dev clips.
+\end{idea}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=1 by 3,vertical sep=0.35cm,xticklabels at=edge bottom},
+  width=15cm,xmin=0,xmax=6,grid=major,grid style={copy!25}]
+\nextgroupplot[height=3.4cm,ymin=0,ymax=1.6,ylabel={$m_t$},ylabel style={font=\small},
+  legend style={at={(0.99,0.95)},anchor=north east,font=\scriptsize}]
+\addplot[flow,thick] table{motion.dat};
+\addplot[dashed,black] coordinates {(0,0.5)(6,0.5)};
+\legend{head motion,$\tau_m$}
+\nextgroupplot[height=4.6cm,ymin=0,ymax=1,ylabel={$p(\text{away})$},ylabel style={font=\small},
+  legend style={at={(0.99,0.62)},anchor=east,font=\scriptsize,fill=white}]
+\fill[bad!8] (axis cs:2,0) rectangle (axis cs:4,1);
+\addplot[copy,thin,mark=*,mark size=0.5pt] table{raw.dat};
+\addplot[sig,thick] table{emab.dat};
+\addplot[good,very thick] table{emaf.dat};
+\legend{raw $p_t$,baseline EMA,FlowGated EMA}
+\nextgroupplot[height=3.6cm,ymin=-0.3,ymax=3.5,ytick={0.4,1.6,2.8},yticklabels={FlowGated,baseline,truth},
+  yticklabel style={font=\scriptsize},xlabel={time (s)}]
+\addplot[black,thick,const plot] table[x index=0,y expr=\thisrowno{1}*0.8+2.4]{gt.dat};
+\addplot[sig,thick,const plot] table[x index=0,y expr=\thisrowno{1}*0.8+1.2]{decb.dat};
+\addplot[good,thick,const plot] table[x index=0,y expr=\thisrowno{1}*0.8]{decf.dat};
+\end{groupplot}
+\end{tikzpicture}
+\caption{\textbf{Synthetic illustration} (made-up data, same as Figure~\ref{fig:baseline}). Top: head motion spikes only at the two real turns.
+Middle: while the head is still, FlowGated smooths hard and ignores the flicker and the dip; during the spikes it follows the classifier quickly.
+Bottom: decisions (high = away). The baseline makes 4 false switches and is 0.1--0.2 s slower on the real switches; FlowGated makes none here.
+Real results will come from recorded clips.}
+\label{fig:fusion}
+\end{figure}
+
+\begin{ex}[: one step of FlowGated vs.\ the baseline]
+\textbf{Question.} You are on-screen with $q_{t-1}=0.15$. This frame the classifier says $p_t=0.78$.
+Baseline: $s=0.7$, switch to away when $q>0.6$. FlowGated: $s_{\text{fast}}=0.3$ and threshold $0.5$ when moving,
+$s_{\text{slow}}=0.9$ and threshold $0.6$ when still. What does each method decide (a) if the head is turning, (b) if the head is still?
+
+\textbf{Step 1: Baseline (ignores motion).} $q_t = 0.7(0.15) + 0.3(0.78) = 0.105 + 0.234 = 0.339$. Not above 0.6: \textbf{stays on-screen}.
+
+\textbf{Step 2: FlowGated, head turning.} $q_t = 0.3(0.15) + 0.7(0.78) = 0.045 + 0.546 = 0.591$. Above 0.5: \textbf{switches to away now}.
+
+\textbf{Step 3: FlowGated, head still.} $q_t = 0.9(0.15) + 0.1(0.78) = 0.135 + 0.078 = 0.213$. Not above 0.6: \textbf{stays on-screen}.
+
+\textbf{Interpretation.} The same classifier output leads to different decisions depending on the motion. With motion, the change is believable,
+so we accept it immediately (fast). Without motion, it is probably flicker, so we wait for much more evidence (stable).
+\end{ex}
+
+\begin{idea}
+\textbf{Flow-only (ablation).} To see what each part contributes, we also test motion alone:
+switch to ``away'' when the cumulative displacement or face-lost signal says so, ignoring the classifier.
+If FlowGated beats both the baseline and flow-only, the combination is what helps.
+\end{idea}
+
+\begin{trap}
+Not every motion is a look-away: nodding, leaning back, scratching your face or adjusting glasses all move the face.
+Motion only \emph{opens the gate}; the classifier still has to agree. That is also why the dataset must include these
+``hard negatives''.
+\end{trap}
+
+%=====================================================================
+\section{Measuring success: events, false switches, misses, latency}\label{sec:eval}
+%=====================================================================
+
+\begin{idea}
+\textbf{Annotation.} For every recorded clip, you mark the times of each true transition: ``away starts'' and ``back on-screen''.
+Those are the \textbf{ground-truth events}.
+
+\textbf{Matching.} A predicted transition \emph{matches} a ground-truth event if it has the same type (to-away or to-screen)
+and happens within a tolerance window $\pm\delta$ (e.g.\ $\delta=1$ s). Each event can be matched at most once.
+\begin{itemize}
+\item \textbf{False switch}: a predicted transition that matches no ground-truth event. Also reported per minute of video.
+\item \textbf{Missed transition}: a ground-truth event with no matching prediction.
+\item \textbf{Response latency}: (predicted time $-$ true time) for each matched pair. Reported as the median and the 90th percentile (p90).
+\end{itemize}
+\end{idea}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=0.85cm]
+\draw[-{Stealth},thick] (0,0)--(15.6,0) node[right,font=\small]{$t$ (s)};
+\foreach \x in {0,2,...,14}{\draw (\x,0.08)--(\x,-0.08) node[below,font=\scriptsize]{\x};}
+\foreach \x in {2,5,9,11}{\fill[good!15] (\x-1,0.55) rectangle (\x+1,1.45);}
+\node[font=\small,anchor=east] at (-0.1,1.0) {truth};
+\node[font=\small,anchor=east] at (-0.1,2.0) {predicted};
+\foreach \x/\l in {2/A,5/B,9/A,11/B}{\draw[very thick] (\x,0.65)--(\x,1.35); \node[font=\scriptsize,left] at (\x,0.8) {\l};}
+\foreach \x/\l/\c in {2.4/A/good,5.3/B/good,7.1/A/bad,7.6/B/bad,9.9/A/good,12.6/B/bad}{
+  \draw[very thick,\c] (\x,1.75)--(\x,2.35); \node[font=\scriptsize,above,\c] at (\x,2.35) {\l};}
+\foreach \a/\b in {2/2.4,5/5.3,9/9.9}{\draw[good,dashed] (\a,1.35)--(\b,1.75);}
+\node[bad,font=\scriptsize,align=center] at (12.6,3.15) {too late:\\miss + false};
+\end{tikzpicture}
+\caption{Event matching with $\delta=1$ s (green bands). A = to-away, B = back on-screen. Green predictions are matched, red ones are false switches.}
+\label{fig:events}
+\end{figure}
+
+\begin{ex}[: scoring one clip]
+\textbf{Question.} A 15-second clip has true events A at 2.0 s, B at 5.0 s, A at 9.0 s, B at 11.0 s.
+A method predicts A at 2.4, B at 5.3, A at 7.1, B at 7.6, A at 9.9, B at 12.6. Use $\delta=1$ s.
+Count false switches, misses, false switches per minute, and the median latency.
+
+\textbf{Step 1: Match each true event.}
+
+\begin{center}
+\begin{tabular}{llll}
+\toprule
+true event & same-type prediction within $\pm1$ s? & result & latency \\
+\midrule
+A at 2.0 & A at 2.4 ($|0.4|\le1$) & matched & 0.4 s \\
+B at 5.0 & B at 5.3 ($|0.3|\le1$) & matched & 0.3 s \\
+A at 9.0 & A at 9.9 ($|0.9|\le1$) & matched & 0.9 s \\
+B at 11.0 & nearest B is 12.6 ($1.6>1$) & \textbf{missed} & -- \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Step 2: Unmatched predictions are false switches.} A at 7.1, B at 7.6, B at 12.6: \textbf{3 false switches}.
+
+\textbf{Step 3: Misses.} \textbf{1 missed transition} (B at 11.0).
+
+\textbf{Step 4: Per minute.} 15 s $= 0.25$ min, so $3/0.25 = 12$ false switches per minute.
+
+\textbf{Step 5: Median latency.} Sorted latencies $0.3, 0.4, 0.9$; median $=0.4$ s.
+
+\textbf{Note.} The late B at 12.6 is counted \emph{twice}: once as a miss and once as a false switch. This is standard and on purpose:
+a detection that is far too late is useless.
+\end{ex}
+
+\begin{idea}
+\textbf{Fair tuning: dev and test clips.} Every method has knobs (smoothing, thresholds, $\tau_m$). If we tune them on the same clips we
+report, the numbers will look better than they really are (that is overfitting again). So:
+\begin{enumerate}
+\item Split the clips into a \textbf{dev} set and a \textbf{test} set.
+\item \textbf{Grid search} each method's knobs on dev clips. The baseline gets the \emph{same} search budget as FlowGated.
+\item Run the chosen settings \emph{once} on the test clips and report those numbers.
+\end{enumerate}
+
+\textbf{Trade-off curves.} One setting can be lucky. So for each method we also sweep its main knob and plot
+false switches per minute against median latency. A better method has a curve \emph{closer to the bottom-left}: fewer false switches at the same delay.
+\end{idea}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=10cm,height=6cm,xmin=0,xmax=1.2,ymin=0,ymax=14,xlabel={median latency (s)},ylabel={false switches / min},
+  legend style={at={(0.98,0.97)},anchor=north east,font=\scriptsize},grid=major,grid style={copy!25},
+  ytick=\empty,xtick=\empty]
+\addplot[sig,very thick,domain=0.08:1.15,samples=60] {1.6/x+0.3};
+\addplot[good,very thick,domain=0.05:1.15,samples=60] {0.6/x+0.1};
+\addplot[only marks,mark=*,copy] coordinates {(0.04,13)};
+\node[font=\scriptsize,anchor=west] at (axis cs:0.07,13) {raw argmax};
+\node[font=\scriptsize,sig] at (axis cs:0.55,5.6) {stronger smoothing $\to$};
+\legend{baseline (vary $s$),FlowGated (vary $s_{\text{slow}}$)}
+\end{axis}
+\end{tikzpicture}
+\caption{\textbf{Sketch of the expected shape only, not results.} Each curve is one method with its main knob swept. The project's hypothesis is that FlowGated's curve lies below the baseline's.}
+\end{figure}
+
+\begin{chk}
+\textbf{Q:} Why not just report frame accuracy (fraction of frames labelled correctly)?\\
+\textbf{A:} Look-aways are short and rare, so a method that always says ``on-screen'' can score high frame accuracy.
+Frame accuracy also barely notices a brief false switch. Event metrics measure exactly what a user feels: wrong alerts, missed look-aways, and delay.
+We still report frame accuracy as a secondary number.
+\end{chk}
+
+%=====================================================================
+\section{Data collection plan}\label{sec:data}
+%=====================================================================
+
+\begin{idea}
+About 20 clips of 30--60 s each, recorded at 30 FPS with a timestamp for every frame, about 5 look-aways per clip. Vary:
+\begin{itemize}
+\item lighting (day, night, lamp), glasses on/off;
+\item slow and fast head turns, left/right, looking down at a phone;
+\item \textbf{eye-only glances} (eyes move, head does not): a case where flow should fail;
+\item \textbf{hard negatives} with no look-away: nodding, leaning, touching your face, someone walking behind you.
+\end{itemize}
+Labels are added with a small annotation tool: play the clip, press a key at each ``away'' and ``back'' moment, and save the
+times to \code{clips/<id>.json}.
+\end{idea}
+
+%=====================================================================
+\section{Limitations and risks}\label{sec:limits}
+%=====================================================================
+
+\begin{itemize}
+\item \textbf{Eyes, not head.} Optical flow on face points sees head motion. Glancing away with the eyes only produces almost no flow.
+FlowGated then behaves like heavy smoothing and may be slow. We will show this honestly as a failure mode.
+\item \textbf{The classifier may be weak on this webcam.} It likely overfit a small dataset. If it rarely says ``distracted'' when you really look away,
+no temporal logic can fix that. We will check this early in data collection.
+\item \textbf{One person.} Clips of one subject limit how well the results generalise. A second person would help.
+\item \textbf{Lighting changes and auto-exposure} break brightness constancy and can create fake motion.
+\item \textbf{Haar detects frontal faces.} Large turns lose the face. We treat ``face lost'' as a signal, but it can also happen from bad lighting.
+\end{itemize}
+
+%=====================================================================
+\section{Code map: where each idea lives}\label{sec:code}
+%=====================================================================
+
+{\small
+\begin{longtable}{>{\ttfamily\raggedright\arraybackslash}p{4.6cm} p{2.0cm} >{\raggedright\arraybackslash}p{8.8cm}}
+\toprule
+\normalfont File & Status & What it does \\
+\midrule
+focusedai/model.py & exists & Builds MobileNetV3-Small with a 3-class head; loads \code{best.pt}. \\
+focusedai/train.py, eval.py, calibrate.py & exists & Training, evaluation (confusion matrix, macro-F1), threshold search. Not used here (model is frozen). \\
+demo/app.py & exists & Gradio webcam demo: preprocessing, temperature + bias, EMA, hysteresis, tie-break. \\
+app.py & exists & Hugging Face Spaces entry point; downloads the weights. \\
+scripts/collect.py & exists & Saves single labelled frames from the webcam (old data tool). \\
+focusedai/frame\_model.py & Phase 1 & Frame $\to$ calibrated probabilities (moved out of the demo). \\
+focusedai/policies.py & Phase 1 / 3 & \code{RawArgmax}, \code{EmaHysteresis} (baseline), \code{FlowOnly}, \code{FlowGated}. \\
+scripts/record\_clips.py & Phase 2 & Records clips at 30 FPS with per-frame timestamps. \\
+scripts/annotate.py & Phase 2 & Key-press annotation of away / back events. \\
+focusedai/flow.py & Phase 3 & Haar face box, \code{goodFeaturesToTrack}, \code{calcOpticalFlowPyrLK}, forward--backward check, re-detection, motion features. \\
+scripts/run\_eval.py & Phase 4 & Caches classifier outputs and flow features, runs every policy, computes event metrics, dev/test grid search. \\
+\bottomrule
+\end{longtable}
+}
+
+%=====================================================================
+\section{Summary}
+%=====================================================================
+
+\begin{center}
+{\small
+\begin{tabular}{>{\raggedright\arraybackslash}p{2.6cm}>{\raggedright\arraybackslash}p{3.6cm}>{\raggedright\arraybackslash}p{4.2cm}>{\raggedright\arraybackslash}p{4.2cm}}
+\toprule
+Method & Uses & Strength & Weakness \\
+\midrule
+RawArgmax & classifier only, per frame & no delay at all & flickers: many false switches \\
+EmaHysteresis (baseline) & classifier + fixed smoothing & fewer false switches & fixed trade-off: stable \emph{or} fast, not both \\
+FlowOnly (ablation) & head motion only & reacts to turns fast & fooled by nods and leaning; blind to eye-only glances \\
+FlowGated (new) & classifier + motion-gated smoothing & stable when still, fast when turning & depends on visible head motion; more parameters \\
+\bottomrule
+\end{tabular}}
+\end{center}
+
+\subsection*{Traps checklist}
+\begin{itemize}
+\item BGR vs.\ RGB (classifier) and BGR to grayscale (flow).
+\item Bias is added before dividing by temperature.
+\item High image F1 does not mean stable video decisions.
+\item Smoothing always buys stability with delay; that is the trade-off we try to break.
+\item LK needs small motion (use pyramids) and texture in two directions (use corners).
+\item Image $y$ points down: positive $v$ = moving down.
+\item Use the median flow, not the mean.
+\item Motion is not proof of a look-away: it opens the gate, the classifier must agree.
+\item A very late detection counts as a miss \emph{and} a false switch.
+\item Tune on dev clips, report on test clips, and give the baseline the same tuning budget.
+\end{itemize}
+
+%=====================================================================
+\newpage
+\section{Practice problems}
+%=====================================================================
+
+\begin{enumerate}[label=\textbf{P\arabic*.},itemsep=6pt]
+\item \textbf{Softmax.} Logits $z=(0.5,\ 1.5,\ 1.0)$ for (distracted, focused, neutral), no bias. Compute the probabilities for $T=1$ and for $T=0.5$.
+\item \textbf{Precision and recall.} For the ``away'' class a method has $TP=40$, $FP=10$, $FN=5$. Compute precision, recall and F1.
+\item \textbf{EMA delay.} With $s=0.8$, $q_0=0$ and $p_t=1$ from then on, after how many frames is $q>0.5$? Verify by listing $q_1,\dots,q_5$. How long is that at 30 FPS?
+\item \textbf{Lucas--Kanade.} A window gives $A^\top A=\begin{bmatrix}4&2\\2&3\end{bmatrix}$ and $A^\top b=\begin{bmatrix}6\\5\end{bmatrix}$. Find $(u,v)$ and both eigenvalues. Is the window good to track?
+\item \textbf{Aperture.} A window contains only a vertical edge (dark on the left, bright on the right). Which entries of $A^\top A$ are zero? Which flow component can be recovered?
+\item \textbf{Event scoring.} True events: A at 1.0 s, B at 4.0 s. Predictions: A at 1.5, B at 2.2, A at 2.5, B at 4.8. With $\delta=1$ s, count false switches and misses and give the median latency.
+\item \textbf{Pyramid levels.} A fast head turn moves features 40 px between frames. LK handles up to about 3 px. How many times must the image be halved?
+\item \textbf{Normalised motion.} A 200-px-wide face has a median flow of 8 px per frame at 30 FPS. Give the motion in face widths per frame and per second.
+\item \textbf{Separable convolution.} A $3\times3$ layer goes from 32 to 64 channels. Count weights for normal vs.\ depthwise separable convolution, and the ratio.
+\item \textbf{FlowGated leaving ``away''.} You are labelled away with $q_{t-1}=0.80$. The classifier now says $p_t=0.10$. Switch back when $q<0.4$ (still, $s=0.9$) or $q<0.5$ (moving, $s=0.3$). What happens if the head is still? If it is moving?
+\item \textbf{Integral image.} Image $\begin{bmatrix}2&0&1\\1&3&2\\0&1&4\end{bmatrix}$. Build the integral image and use it to find the sum of the top-right $2\times2$ block.
+\end{enumerate}
+
+%=====================================================================
+\newpage
+\section{Answers}
+%=====================================================================
+
+\medskip\noindent\textbf{P1.}\\
+Step 1 ($T=1$): $e^{0.5}=1.649$, $e^{1.5}=4.482$, $e^{1.0}=2.718$. Sum $=8.849$.\\
+Step 2: $p = (1.649/8.849,\ 4.482/8.849,\ 2.718/8.849) = (0.186,\ 0.507,\ 0.307)$.\\
+Step 3 ($T=0.5$): divide the logits by 0.5: $(1.0,\ 3.0,\ 2.0)$.\\
+Step 4: $e^{1}=2.718$, $e^{3}=20.086$, $e^{2}=7.389$. Sum $=30.193$.\\
+Step 5: $p = (0.090,\ 0.665,\ 0.245)$. Focused still wins, but more confidently (51\% $\to$ 67\%).
+
+\medskip\noindent\textbf{P2.}\\
+Step 1: Precision $=TP/(TP+FP) = 40/50 = 0.80$.\\
+Step 2: Recall $=TP/(TP+FN) = 40/45 = 0.889$.\\
+Step 3: $F1 = 2(0.80)(0.889)/(0.80+0.889) = 1.422/1.689 = 0.842$.
+
+\medskip\noindent\textbf{P3.}\\
+Step 1: $q_n = 1-0.8^n$, so we need $0.8^n<0.5$, i.e.\ $n>\ln0.5/\ln0.8 = -0.693/-0.223 = 3.11$, so $n=4$.\\
+Step 2: Check: $q_1=0.2$, $q_2=0.8(0.2)+0.2=0.36$, $q_3=0.8(0.36)+0.2=0.488$, $q_4=0.8(0.488)+0.2=0.590$, $q_5=0.672$.
+$q_3=0.488<0.5$ and $q_4=0.590>0.5$. \checkmark\\
+Step 3: 4 frames at 30 FPS $=4/30 = 0.133$ s.
+
+\medskip\noindent\textbf{P4.}\\
+Step 1: $\det = 4\cdot3-2\cdot2 = 8$.\\
+Step 2: $u = (3\cdot6-2\cdot5)/8 = (18-10)/8 = 1$.\\
+Step 3: $v = (4\cdot5-2\cdot6)/8 = (20-12)/8 = 1$.\\
+Step 4: Eigenvalues solve $\lambda^2 - 7\lambda + 8 = 0$ (trace 7, determinant 8): $\lambda = (7\pm\sqrt{49-32})/2 = (7\pm4.123)/2$, i.e.\ $5.56$ and $1.44$.\\
+Step 5: The smaller eigenvalue $1.44$ is clearly positive, so the window is trackable. Motion: 1 px right and 1 px down.
+
+\medskip\noindent\textbf{P5.}\\
+Step 1: Brightness changes only left-to-right, so $I_y=0$ everywhere in the window while $I_x\ne0$ on the edge.\\
+Step 2: Then $\sum I_xI_y = 0$ and $\sum I_y^2=0$, so $A^\top A = \begin{bmatrix}\sum I_x^2 & 0\\0&0\end{bmatrix}$, which is singular (eigenvalues $\sum I_x^2$ and $0$).\\
+Step 3: Only $u$ (the horizontal component, across the edge) can be found. $v$ (along the edge) is unknown. This is the aperture problem.
+
+\medskip\noindent\textbf{P6.}\\
+Step 1: A at 1.0 $\leftrightarrow$ A at 1.5 ($0.5\le1$): matched, latency 0.5 s.\\
+Step 2: B at 4.0: candidates are B at 2.2 ($|{-1.8}|>1$, too early) and B at 4.8 ($0.8\le1$). Match with 4.8, latency 0.8 s.\\
+Step 3: Unmatched predictions: B at 2.2 and A at 2.5 $\Rightarrow$ \textbf{2 false switches}.\\
+Step 4: Every true event was matched $\Rightarrow$ \textbf{0 misses}.\\
+Step 5: Median of $0.5, 0.8$ $=0.65$ s.
+
+\medskip\noindent\textbf{P7.}\\
+Step 1: Halving $L$ times divides the motion by $2^L$: $40, 20, 10, 5, 2.5$ for $L=0,1,2,3,4$.\\
+Step 2: The first value $\le3$ px is at $L=4$ (2.5 px). So we need 4 halvings, i.e.\ 5 pyramid levels (\code{maxLevel=4}).
+
+\medskip\noindent\textbf{P8.}\\
+Step 1: Per frame: $8/200 = 0.04$ face widths per frame.\\
+Step 2: Per second: $0.04\times30 = 1.2$ face widths per second.
+
+\medskip\noindent\textbf{P9.}\\
+Step 1: Normal: $3\cdot3\cdot32\cdot64 = 18{,}432$.\\
+Step 2: Depthwise: $3\cdot3\cdot32 = 288$. Pointwise: $32\cdot64 = 2048$. Total $=2336$.\\
+Step 3: Ratio $=18{,}432/2336 = 7.9$.
+
+\medskip\noindent\textbf{P10.}\\
+Step 1 (still, $s=0.9$): $q_t = 0.9(0.80)+0.1(0.10) = 0.72+0.01 = 0.73$. Not below 0.4: \textbf{stays away}. One low frame without motion looks like flicker.\\
+Step 2 (moving, $s=0.3$): $q_t = 0.3(0.80)+0.7(0.10) = 0.24+0.07 = 0.31$. Below 0.5: \textbf{switches back on-screen immediately}. The head motion makes the return believable.
+
+\medskip\noindent\textbf{P11.}\\
+Step 1: Row 0 running sums: $2, 2, 3$.\\
+Step 2: Row 1: add row 1's running sums $(1, 4, 6)$ to row 0: $3, 6, 9$.\\
+Step 3: Row 2: running sums of row 2 are $(0, 1, 5)$; add to row 1: $3, 7, 14$.\\
+So $S=\begin{bmatrix}2&2&3\\3&6&9\\3&7&14\end{bmatrix}$.\\
+Step 4: The top-right $2\times2$ block is rows 0--1, columns 1--2. Sum $= S(1,2) - S(1,0) = 9 - 3 = 6$ (no ``above'' term because the block starts at row 0).\\
+Step 5: Check: $0+1+3+2 = 6$. \checkmark
+
+\end{document}
