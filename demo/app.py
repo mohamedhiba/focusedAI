@@ -9,10 +9,9 @@
 import argparse
 import os
 import numpy as np
-import torch, cv2, gradio as gr
-from PIL import Image, ImageOps
-from torchvision import transforms
+import torch, gradio as gr
 from focusedai.model import load_model
+from focusedai.preproc import apply_gamma, crop_face_or_center, make_tfms, softmax_np
 from focusedai.utils import device_auto
 
 def parse_args():
@@ -45,54 +44,7 @@ def parse_args():
     ap.add_argument("--display_gap", type=float, default=0.04, help="boost winner prob for UI")
     return ap.parse_args()
 
-# ---- Utils ----
-_FACE_CASCADE = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-
-def crop_face_or_center(rgb, min_face=60, margin=0.30):
-    h, w = rgb.shape[:2]
-    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-    faces = _FACE_CASCADE.detectMultiScale(gray, 1.1, 5, minSize=(min_face, min_face))
-    if len(faces):
-        x, y, fw, fh = max(faces, key=lambda r: r[2]*r[3])
-        x1 = max(0, int(x - margin*fw)); y1 = max(0, int(y - margin*fh))
-        x2 = min(w, int(x + fw + margin*fw)); y2 = min(h, int(y + fh + margin*fh))
-        roi = rgb[y1:y2, x1:x2]
-        if roi.size > 0:
-            return roi
-    return rgb
-
-class SquarePad:
-    def __call__(self, img: Image.Image) -> Image.Image:
-        w, h = img.size
-        if w == h: return img
-        if w > h:
-            pad = (0, (w-h)//2, 0, (w-h)-(w-h)//2)
-        else:
-            pad = ((h-w)//2, 0, (h-w)-(h-w)//2, 0)
-        return ImageOps.expand(img, border=pad, fill=0)
-
-def make_tfms(preproc="center"):
-    ops = [transforms.ToPILImage()]
-    if preproc == "square":
-        ops += [SquarePad(), transforms.Resize((224, 224))]
-    else:
-        ops += [transforms.Resize(256), transforms.CenterCrop(224)]
-    ops += [
-        transforms.ToTensor(),
-        transforms.Normalize(mean=[0.485,0.456,0.406], std=[0.229,0.224,0.225]),
-    ]
-    return transforms.Compose(ops)
-
-def apply_gamma(rgb, gamma):
-    if gamma == 1.0: return rgb
-    x = rgb.astype(np.float32)/255.0
-    x = np.clip(x, 1e-6, 1.0) ** gamma
-    return np.clip(x*255.0, 0, 255).astype(np.uint8)
-
-def softmax_np(z):
-    z = z - np.max(z)
-    ez = np.exp(z)
-    return ez / np.sum(ez)
+# ---- Utils (shared with offline evaluation: focusedai/preproc.py) ----
 
 # ---- Pipeline builder ----
 def make_pipeline(model, device, labels, *,

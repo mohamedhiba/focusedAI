@@ -24,3 +24,11 @@ datasets/
 weights/
 clips/
 results/
+synthetic/
+cache/
+report/*.pdf
+report/build.log
+!report/report.pdf
+report/*.aux
+report/*.out
+report/*.toc

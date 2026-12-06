@@ -432,6 +432,60 @@ Some ideas for improving or extending focusedAI:
 
 ---
 
+## Optical Flow for Look-Away Detection (CV course project)
+
+Tests whether head motion measured with pyramidal **Lucas–Kanade optical flow** on facial feature points
+helps the frozen classifier above detect when someone looks away from the screen or comes back, compared
+with the existing smoothing logic. Plan: [`PLAN.md`](PLAN.md). Concepts explained from scratch:
+[`docs/focusedAI_CV_Project_Guide.pdf`](docs/focusedAI_CV_Project_Guide.pdf). Report: [`report/`](report/).
+
+| File | What it does |
+|---|---|
+| `focusedai/frame_model.py` | Frozen classifier with the demo's calibration: frame → probabilities |
+| `focusedai/flow.py` | Haar face box → Shi–Tomasi corners → pyramidal LK + forward–backward check → head-motion features |
+| `focusedai/policies.py` | Decision policies: raw argmax, demo logic, EMA + hysteresis, flow only, **FlowGated** |
+| `focusedai/events.py` | Event matching and metrics: false switches, missed transitions, latency |
+| `scripts/record_clips.py` | Records clips with spoken look-away cues and approximate labels |
+| `scripts/annotate.py` | Frame-accurate annotation tool |
+| `scripts/extract_features.py` | Runs classifier + tracker over all clips once → `cache/` |
+| `scripts/run_eval.py` | Cross-validated grid search, held-out metrics, bootstrap CIs, figures, LaTeX tables → `results/` |
+| `scripts/live.py` | Live webcam view: tracked points, flow, baseline vs FlowGated |
+
+### Recording session (the only manual step)
+
+Aim for about 20 clips of 45 s. Name them `<subject>_<condition>_<nn>`, and vary the conditions
+across clips: daylight / lamp / dim, glasses on and off, sitting close and far.
+
+```bash
+source .venv/bin/activate && export PYTHONPATH=$PWD
+python scripts/record_clips.py --id s01_day_01 --note "daylight, no glasses"
+python scripts/annotate.py clips/s01_day_01        # put each event on its exact frame, press v
+```
+
+- Keep your eyes on the screen unless a cue tells you to look away. Cues are spoken, so you don't
+  need to read anything.
+- "left / right / up / phone" means turn your head that way. "eyes left / right" means move only your eyes.
+  Hold until you hear "back".
+- "nod / lean back / touch face / stretch" means do that while still looking at the screen.
+- Also record 2–3 clips with `--free` and no cues, behaving naturally, then label them by hand.
+- When annotating: **away** = first frame where your head or eyes clearly start leaving the screen.
+  **back** = first frame where your gaze is back on the screen. Press `v` only after you have checked every event.
+
+### Run the experiment
+
+```bash
+python scripts/extract_features.py      # ~1 min per clip on an M-series Mac
+python scripts/run_eval.py              # results/table.md, metrics.json, figures
+cd report && tectonic report.tex        # the report picks up results/ automatically
+python scripts/live.py                  # live demo with the tuned parameters
+python -m pytest tests                  # 20 unit tests
+```
+
+To check the pipeline without real data, use `python tests/make_synthetic.py`. It writes synthetic
+clips to `synthetic/`, which are only for testing and must never be reported.
+
+---
+
 ## ** License**
 
   

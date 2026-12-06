@@ -54,23 +54,23 @@ The baseline gets the same tuning budget. Each method also gets a tradeoff curve
 ## Phases
 
 - [x] **0. Setup** — Python 3.13 venv, weights from HF, demo runs, `cv` branch
-- [ ] **1. Refactor** — split `demo/app.py` into
+- [x] **1. Refactor** — split `demo/app.py` into
   - `focusedai/frame_model.py`: frame → calibrated probabilities (temp, bias, preproc)
   - `focusedai/policies.py`: probability stream → label (`RawArgmax`, `EmaHysteresis`)
   - demo uses the same modules
-- [ ] **2. Data** — `scripts/record_clips.py` (30 fps, per-frame timestamps),
+- [ ] **2. Data** — *tools done (recorder with spoken cues, annotator); recording pending* — `scripts/record_clips.py` (30 fps, per-frame timestamps),
   `scripts/annotate.py` (key presses mark away-start / back-on-screen → `clips/<id>.json`).
   ~20 clips × 30–60 s, ~5 look-aways each. Vary lighting, glasses, slow/fast turns,
   looking down at phone, eye-only glances. Include no-look-away hard negatives
   (nodding, leaning, touching face, people in background).
-- [ ] **3. Optical flow** — `focusedai/flow.py`: Haar face detection →
+- [x] **3. Optical flow** — `focusedai/flow.py`: Haar face detection →
   `goodFeaturesToTrack` in the face box → `calcOpticalFlowPyrLK` with forward-backward
   check → re-detect every N frames or when points drop. Per-frame features:
   median (dx, dy) / face width, magnitude, cumulative displacement, tracked fraction,
   face-lost flag. Implement `FlowOnly` and `FlowGated`.
-- [ ] **4. Evaluation** — `scripts/run_eval.py`: cache per-frame classifier outputs and
+- [x] **4. Evaluation** (pipeline done; 4-fold CV by clip, bootstrap CIs; awaiting real clips) — `scripts/run_eval.py`: cache per-frame classifier outputs and
   flow features once, run all policies offline, compute metrics, dev/test split, grid search.
-- [ ] **5. Write-up & demo** — results table, tradeoff curves, per-clip timeline plots,
+- [ ] **5. Write-up & demo** — *report draft + live demo done; discussion needs real results* — — results table, tradeoff curves, per-clip timeline plots,
   failure cases, optional flow-vector overlay in the demo.
 
 ## Known risks / limitations
@@ -91,3 +91,13 @@ CKPT_PATH=weights/best.pt PYTHONPATH=$PWD .venv/bin/python app.py
 Notes: Python 3.14 is too new for torch; OpenCV is pinned `<5` (v5 removed
 `CascadeClassifier`); the demo supports both Gradio 4 (`mirror_webcam`) and
 Gradio ≥5 (`webcam_options`).
+
+## Decisions made during implementation
+
+- Two smoothing baselines: the demo logic itself, and a binary EMA + Schmitt hysteresis (`EmaSchmitt`).
+  FlowGated is EmaSchmitt plus motion gating, so that pair isolates what motion adds.
+- Bug found in the demo: its hysteresis keeps a held label's old confidence, so once a label's
+  confidence goes above 0.95 the output can never change. Reported as "Demo (as deployed)". The tuned
+  baseline uses the fixed version (`fix_hold=True`).
+- Tuning: exhaustive grid per method, same objective (event F1 at ±1 s, then latency, then false
+  switches), 4-fold cross-validation by clip. Each clip is scored only by parameters tuned without it.

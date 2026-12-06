@@ -6,3 +6,5 @@ numpy
 scikit-learn
 Pillow
 huggingface_hub
+matplotlib
+pytest
