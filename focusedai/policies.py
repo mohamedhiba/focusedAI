@@ -266,11 +266,73 @@ class FlowGated(Policy):
         return self._state
 
 
+@dataclass
+class FlowReturn(Policy):
+    """Motion-only detector with direction-aware returns (no classifier).
+    Away: the head moved more than tau_on face widths within the last `win` frames (a short burst,
+    so small turns count and no still "anchor" is needed), or the frontal face is missing for
+    lost_frames. While away, displacement since the burst began is integrated; its peak along the
+    outgoing direction is tracked. Back: after at least min_away frames, the head has come back so
+    that the remaining displacement along that direction is below ret_frac x peak (or the face is
+    visible again for back_frames after having been lost)."""
+    win: int = 10
+    tau_on: float = 0.05
+    ret_frac: float = 0.5
+    min_away: int = 5
+    lost_frames: int = 6
+    back_frames: int = 6
+    name = "FlowReturn"
+
+    def reset(self):
+        self._state = SCREEN
+        self._buf = []
+        self._acc = np.zeros(2)
+        self._dir = np.zeros(2)
+        self._peak = 0.0
+        self._n = 0
+        self._noface = 0
+        self._face = 0
+        self._lost_away = False
+
+    def step(self, p, f):
+        d = np.array([f["dx"], f["dy"]], float) if f["valid"] else np.zeros(2)
+        self._buf = (self._buf + [d])[-self.win:]
+        self._noface = 0 if f["face"] else self._noface + 1
+        self._face = self._face + 1 if f["face"] else 0
+        lost = self._noface >= self.lost_frames
+        if self._state == SCREEN:
+            w = np.sum(self._buf, axis=0)
+            if lost or np.hypot(*w) > self.tau_on:
+                self._state, self._n = AWAY, 0
+                self._acc = w.copy()
+                self._peak = float(np.hypot(*w))
+                self._dir = w / max(self._peak, 1e-9)
+                self._lost_away = bool(lost)
+        else:
+            self._n += 1
+            self._acc += d
+            if lost:
+                self._lost_away = True
+            proj = float(self._acc @ self._dir)
+            if proj > self._peak:
+                self._peak = proj
+            if self._n >= self.min_away:
+                if self._lost_away:
+                    if not lost and self._face >= self.back_frames:
+                        self._state = SCREEN
+                elif proj < self.ret_frac * self._peak:
+                    self._state = SCREEN
+            if self._state == SCREEN:
+                self._buf = []
+        return self._state
+
+
 METHODS = {
     "RawArgmax": RawArgmax,
     "DemoBaseline": DemoBaseline,
     "EmaSchmitt": EmaSchmitt,
     "FlowOnly": FlowOnly,
+    "FlowReturn": FlowReturn,
     "FlowGated": FlowGated,
 }
 

@@ -14,12 +14,13 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from focusedai.flow import FaceFlowTracker, FlowConfig  # noqa: E402
 from focusedai.frame_model import FrameClassifier  # noqa: E402
-from focusedai.policies import AWAY, EmaSchmitt, FlowGated, RawArgmax  # noqa: E402
+from focusedai.policies import AWAY, EmaSchmitt, FlowGated, FlowReturn, RawArgmax  # noqa: E402
 
 # Parameters tuned on the 12 annotated clips (results/best_params.json, all-clip optimum).
 EMA_PARAMS = dict(s=0.5, hi=0.5, lo=0.4)
 FLOWGATED_PARAMS = dict(s_slow=0.9, s_fast=0.5, hi=0.7, lo=0.3, mid_fast=0.5, tau_m=0.015, hold=8,
                         use_lost=True, use_disp=True, tau_disp=0.2)
+FLOWRETURN_PARAMS = {'win': 10, 'tau_on': 0.12, 'ret_frac': 0.5, 'min_away': 10, 'lost_frames': 6, 'back_frames': 6}
 
 
 def find_ckpt():
@@ -42,6 +43,7 @@ class Session:
             "Raw classifier": RawArgmax(labels=CLF.labels),
             "EMA + hysteresis": EmaSchmitt(away_index=AI, **EMA_PARAMS),
             "FlowGated": FlowGated(away_index=AI, **FLOWGATED_PARAMS),
+            "FlowReturn (motion only)": FlowReturn(**FLOWRETURN_PARAMS),
         }
         for p in self.pols.values():
             p.reset()
@@ -107,9 +109,10 @@ def process(rgb, sess):
 DESC = """
 # focusedAI: optical flow for webcam look-away detection
 Allow the webcam and press **record**. Orange dots are facial feature points tracked with pyramidal
-Lucas–Kanade optical flow; the bottom graph is head motion. Three decisions are shown side by side:
-the **raw** frozen MobileNetV3 classifier, **EMA + hysteresis** smoothing, and **FlowGated**, which
-smooths lightly while the head moves and heavily while it is still.
+Lucas–Kanade optical flow; the bottom graph is head motion. Four decisions are shown side by side:
+the **raw** frozen MobileNetV3 classifier, **EMA + hysteresis** smoothing, **FlowGated**, which
+smooths lightly while the head moves and heavily while it is still, and **FlowReturn**, which uses head
+motion only (a quick head movement = away, moving back the way you came = back).
 
 Try: turn your head left/right, look down at a phone, glance with only your eyes, nod.
 In the evaluation (12 hand-annotated clips) FlowGated was **not** significantly better than plain

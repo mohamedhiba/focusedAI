@@ -40,7 +40,8 @@ interval for the change in median latency is [\pdlatencymedianlo, \pdlatencymedi
 switches per minute [\pdfsperminlo, \pdfsperminhi]. Both intervals contain zero: on this data motion
 gating did not measurably improve on plain smoothing. The limiting factor is the frozen classifier, which
 separates away from on-screen frames with an ROC AUC of only \metaauc{} on this webcam; a motion-only
-detector that ignores the classifier reached the highest event F1 (\rFlowOnlyeventf{}).
+detector that ignores the classifier reached the highest event F1 (\rFlowReturneventf{}), but small
+head turns overlap with ordinary on-screen head motion, which limits any motion-based detector.
 \end{abstract}
 
 \section{Introduction}
@@ -147,6 +148,13 @@ direct baseline for FlowGated.
 re-set while on-screen and still; switches to away when the integrated displacement exceeds
 $\tau_{on}$ or the frontal face has been missing for $n_{lost}$ frames, and back when the face is
 visible again and the head is within $\tau_{off}$ of the anchor.
+\item \textbf{FlowReturn} (motion only, added after the first evaluation): also ignores the classifier.
+Switches to away when the head displacement within the last $w$ frames exceeds $\tau_{on}$ (a short
+burst, so no still anchor is needed) or the face is missing for $n_{lost}$ frames. While away it
+integrates the displacement and tracks its peak along the outgoing direction; after at least
+$n_{min}$ frames it switches back once the head has returned so that the remaining displacement along
+that direction is below $r$ times the peak, or, if the face was lost, once it is visible again for
+$n_{back}$ frames.
 \item \textbf{FlowGated} (proposed): EMA + hysteresis whose parameters depend on a motion gate. The gate
 is open if $m_k \ge \tau_m$ for some frame in the last $h$ frames, or the face just disappeared:
 \[
@@ -196,7 +204,7 @@ compared with a paired bootstrap.
 
 \begin{table}[t]
 \centering\small
-\input{\resdir/table.tex}
+\resizebox{\linewidth}{!}{\input{\resdir/table.tex}}
 \caption{Held-out results over \metanclips{} clips (\metanevents{} transitions, \metaminutes{} min).
 FS/min = false switches per minute; miss rate = fraction of labelled transitions not detected within
 $\pm\metatol$\,s.}
@@ -216,8 +224,14 @@ to \rEmaSchmittfspermin{} at a median latency of \rEmaSchmittlatencymedian{}\,s.
 None of the paired differences is significant: every interval contains zero, and the point estimates
 favour EMA + hysteresis on false switches and FlowGated only marginally on misses. Every smoothed method
 misses most transitions (miss rate 0.69--0.82), so the comparison is dominated by the weak classifier
-signal rather than by the smoothing logic. Flow only, which never looks at the classifier, achieves the
-best event F1 (\rFlowOnlyeventf{}) and the lowest miss rate among the smoothed methods.
+signal rather than by the smoothing logic. The two motion-only detectors, which never look at the
+classifier, achieve the best event F1 (Flow only \rFlowOnlyeventf{}, FlowReturn \rFlowReturneventf{}).
+FlowReturn was designed after the first evaluation showed that Flow only missed most head turns
+(Section~\ref{sec:sep}); it is scored with the same cross-validation, but the design choice itself saw all
+clips. Paired against Flow only it responds faster (median latency \prlatencymedian{}\,s, 95\% CI
+[\prlatencymedianlo, \prlatencymedianhi]), while the differences in miss rate (\prmissrate{},
+[\prmissratelo, \prmissratehi]) and event F1 (\preventf{}, [\preventflo, \preventfhi]) are not
+significant.
 
 \begin{figure}[t]
 \centering
@@ -252,6 +266,23 @@ Phone glances, which involve a clear downward head movement, benefit most from m
 44\% of them against 70\% for EMA + hysteresis. Distractors rarely fooled the gate: FlowGated made 4 false
 switches during distractor actions, the fewest of all methods (EMA + hysteresis: 6).
 
+\begin{table}[t]
+\centering\small
+\resizebox{\linewidth}{!}{\input{\resdir/separability.tex}}
+\caption{Head displacement within 10 frames: fraction of labelled look-away onsets that exceed each
+threshold within $\pm1$\,s, and how often the signal crosses it per minute more than 1.5\,s away from
+any labelled event.}
+\label{tab:sep}
+\end{table}
+
+\paragraph{How separable is head motion?}\label{sec:sep} Table~\ref{tab:sep} explains the ceiling of
+every motion-based detector on this data. The subject's head turns were small: a threshold low enough
+to catch 77\% of turn onsets (0.03 face widths) is also crossed 18.6 times per minute while looking at
+the screen, and at the threshold the tuning chose for FlowReturn (0.12) only 35\% of turns are caught.
+Phone glances are clearly separable (85\% caught at 0.12), and eye-only glances produce head motion
+no larger than ordinary on-screen movement. More tuning of the flow thresholds cannot remove this
+overlap; it is a property of how this subject looks away.
+
 \begin{figure}[t]
 \centering
 \includegraphics[width=\linewidth]{\resdir/timeline_\metatimelinea.pdf}
@@ -284,9 +315,11 @@ reacts to the hand in front of the face more than to where the subject is lookin
 5\,s and 16\,s show why gating cannot help: the motion peaks open the gate, but there is no classifier
 evidence for it to pass through.
 
-That Flow only, which uses no classifier at all, beats every classifier-based method on event F1 suggests
-that, for this user and camera, the motion signal carries more information about look-aways than the
-frozen classifier. The proposed fusion is therefore limited by its weakest input; with a classifier that
+That the motion-only detectors, which use no classifier at all, beat every classifier-based method on
+event F1 suggests that, for this user and camera, the motion signal carries more information about
+look-aways than the frozen classifier. Redesigning the motion-only detector (FlowReturn) made it
+respond faster but did not reduce misses, because small head turns overlap with ordinary on-screen
+head motion (Table~\ref{tab:sep}). The proposed fusion is therefore limited by its weakest input; with a classifier that
 transfers to the deployment camera, the same gating logic could behave very differently, and that remains
 untested.
 
@@ -310,8 +343,10 @@ reliably measures head motion on a laptop webcam. Using it to gate the smoothing
 classifier did not significantly reduce false switches, misses or latency compared with plain EMA +
 hysteresis on \metanclips{} clips of one subject, because the classifier barely separates away from
 on-screen frames on this camera (AUC \metaauc{}). Head motion on its own was the most useful signal,
-which points to improving or replacing the frame classifier, and adding a gaze estimator for eye-only
-glances, as the next steps.
+and a redesigned motion-only detector responded significantly faster, but it still missed most
+transitions: this subject's head turns are about as small as ordinary on-screen movement, and eye-only
+glances barely move the head at all. Improving or replacing the frame classifier, and adding a gaze
+estimator for eye-only glances, are the next steps.
 
 \begin{thebibliography}{10}\small
 \bibitem{lucas1981} B.~D. Lucas and T.~Kanade. An iterative image registration technique with an
@@ -343,6 +378,7 @@ Method & Grid \\
 Demo logic (tuned) & EMA $\in\{0,.3,.5,.7,.8,.9,.95\}$; margin $\in\{0,.05,.1,.2,.3\}$ \\
 EMA + hysteresis & $s\in\{.3,.5,.6,.7,.8,.85,.9,.95\}$; $\theta_{hi}\in\{.5,.6,.7,.8\}$; $\theta_{lo}\in\{.2,.3,.4,.5\}$, $\theta_{lo}\le\theta_{hi}$ \\
 Flow only & $\tau_{on}\in\{.1,.15,.25,.35,.5\}$; $\tau_{off}\in\{.05,.1,.15\}$; $n_{lost},n_{back}\in\{3,6,10\}$ frames \\
+FlowReturn & $w\in\{5,10,15\}$; $\tau_{on}\in\{.03,.05,.08,.12\}$; $r\in\{.3,.5,.7\}$; $n_{min}\in\{0,5,10\}$; $n_{lost},n_{back}\in\{3,6\}$ frames \\
 FlowGated & $s_{slow}\in\{.85,.9,.95\}$; $s_{fast}\in\{0,.3,.5\}$; $\theta_{hi}\in\{.6,.7\}$; $\theta_{lo}\in\{.3,.4\}$; $\theta_{mid}=.5$;
 $\tau_m\in\{.006,.01,.015,.025\}$ face widths/frame; $h\in\{8,15,30\}$ frames; face-lost evidence on/off ($n_{lost}=6$, $p_{lost}=.8$); displacement evidence on/off ($\tau_{disp}=0.2$, $p_{disp}=.8$) \\
 \bottomrule
