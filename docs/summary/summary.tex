@@ -107,12 +107,13 @@ missed by every method.
 
 \begin{figure}[h]\centering
 \includegraphics[width=.47\linewidth]{tradeoff.pdf}\hfill
-\includegraphics[width=.51\linewidth]{timeline_s01_normal_04.pdf}
+\includegraphics[width=.51\linewidth]{timeline_s01_glasses_02.pdf}
 \caption{\small Left: false switches vs.\ response latency as each method's smoothing is varied (lower-left
 is better). FlowGated sits on the EMA curve, not below it; the motion-only FlowReturn curve lies to the
-left of EMA (similar false-switch rates, roughly 0.15\,s sooner). Right: one clip. Top is head motion, middle
-is the classifier's $p(\text{away})$ with the true away periods shaded, bottom compares decisions with
-the truth. The classifier's output hardly follows the real look-aways.}
+left of EMA (similar false-switch rates, roughly 0.15\,s sooner). Right: the same example clip as in the report
+(s01\_glasses\_02). Top is head motion, middle is the classifier's $p(\text{away})$ with the true away
+periods shaded, bottom compares decisions with the truth. The classifier's output hardly follows the
+real look-aways, so EMA + hysteresis and FlowGated never switch; FlowReturn catches the first phone glance.}
 \end{figure}
 
 \section*{6.\quad Next steps}
