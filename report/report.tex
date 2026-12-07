@@ -236,8 +236,9 @@ significant.
 \begin{figure}[t]
 \centering
 \includegraphics[width=0.62\linewidth]{\resdir/tradeoff.pdf}
-\caption{Trade-off between false switches and latency as the main smoothing factor is varied (other
-parameters at their all-clip optimum). Lower-left is better. At strong smoothing, detections drift past
+\caption{Trade-off between false switches and latency as each method's main knob is varied: the
+smoothing factor for EMA + hysteresis, the demo logic and FlowGated, and the onset threshold
+$\tau_{on}$ for FlowReturn (other parameters at their all-clip optimum). Lower-left is better. At strong smoothing, detections drift past
 the tolerance and count as misses and false switches, so the curves turn upward.}
 \label{fig:tradeoff}
 \end{figure}
@@ -246,7 +247,11 @@ the tolerance and count as misses and false switches, so the curves turn upward.
 The FlowGated points cluster at a median latency of about 0.13--0.15\,s and 9--11 false switches per
 minute. That is roughly on the EMA + hysteresis curve, not below it: EMA reaches the same false-switch
 rate at a similar latency, and fewer false switches only by giving up latency. On this data, motion
-gating does not move the trade-off curve.
+gating does not move the trade-off curve. The motion-only FlowReturn curve, in contrast, lies to the
+left of the EMA curve: for example at $\tau_{on}=0.16$ it makes 4.9 false switches per minute at a median
+latency of 0.08\,s, where EMA + hysteresis needs 0.24\,s for a similar rate (4.3 per minute). These
+curves use parameters tuned on all clips, so they show the shape of the trade-off rather than held-out
+performance.
 
 \begin{table}[t]
 \centering\small
@@ -288,7 +293,7 @@ overlap; it is a property of how this subject looks away.
 \includegraphics[width=\linewidth]{\resdir/timeline_\metatimelinea.pdf}
 \caption{One clip. Top: head motion $m_t$ (face widths per frame) with the gate threshold; grey bands
 mark frames without a frontal face. Middle: classifier $p_t(\text{away})$ with ground-truth away
-periods shaded. Bottom: decisions.}
+periods shaded. Bottom: ground truth and the decisions of four methods (parameters tuned on all clips).}
 \label{fig:timeline}
 \end{figure}
 
@@ -313,7 +318,8 @@ screen'' for the whole clip and miss every transition. The largest change in $p_
 clip comes during a face-touch distractor (8.5--11.3\,s), where it drops to about 0.1: the classifier
 reacts to the hand in front of the face more than to where the subject is looking. The phone glances at
 5\,s and 16\,s show why gating cannot help: the motion peaks open the gate, but there is no classifier
-evidence for it to pass through.
+evidence for it to pass through. FlowReturn catches the first phone glance from motion alone; the head
+movements of the other look-aways in this clip stay below its onset threshold.
 
 That the motion-only detectors, which use no classifier at all, beat every classifier-based method on
 event F1 suggests that, for this user and camera, the motion signal carries more information about

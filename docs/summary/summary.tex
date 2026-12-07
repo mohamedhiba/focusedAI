@@ -1,0 +1,125 @@
+\documentclass[11pt]{article}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,tikz,enumitem,array,colortbl}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage[hidelinks]{hyperref}
+\setlist{itemsep=2pt,topsep=3pt}
+\definecolor{old}{HTML}{8A8A8A}\definecolor{new}{HTML}{1E7A4C}\definecolor{hl}{HTML}{E8F4EC}
+\title{\textbf{focusedAI: What We Had vs.\ What We Built}\\[2pt]\large Summary of the optical-flow look-away project}
+\author{Mohamed Hiba}\date{December 2026}
+\begin{document}\maketitle\vspace{-1.5em}
+
+\section*{The short answer}
+We started with a \textbf{frame classifier} (it looks at one webcam image and guesses
+\emph{focused / neutral / distracted}) plus a \textbf{smoothing rule} to stop it flickering. We added
+\textbf{optical flow}: tracking points on the face from frame to frame to measure head motion, and used it
+in two new decision methods. Then we built everything needed to \emph{measure} the methods fairly on
+real, hand-labelled webcam clips. \textbf{Result:} on this webcam the classifier is barely better than
+guessing, so combining it with motion (FlowGated) did not help. Head motion \emph{alone} was the best
+signal, and our new motion-only detector (FlowReturn) reacts fastest, but small head turns look like
+normal fidgeting, which limits every motion method.
+
+\section*{1.\quad What we had before}
+\begin{itemize}
+\item \textbf{The classifier} (MobileNetV3-Small, trained earlier on a small image dataset, kept frozen):
+outputs a probability for each label on every frame. \emph{We never retrained it.}
+\item \textbf{The demo's smoothing logic}: averages the classifier output over time (EMA) and only
+switches label when the new one wins by a margin (hysteresis).
+\item \textbf{A bug we found}: once a label's confidence passes 0.95, the demo's logic can freeze on
+that label permanently. As deployed it missed 82\% of look-away transitions.
+\item \textbf{No way to measure it}: no labelled videos and no timing metrics. The model's quality was only
+known on still images, where it later turned out to be overfit.
+\end{itemize}
+
+\section*{2.\quad What we built}
+\begin{center}
+\begin{tikzpicture}[node distance=5mm and 7mm,
+ b/.style={draw,rounded corners,align=center,font=\small,minimum height=9mm,inner sep=4pt},
+ o/.style={b,fill=gray!12}, n/.style={b,fill=hl,draw=new}, ar/.style={-{Stealth},thick}]
+\node[o] (cam) {webcam\\frame};
+\node[o,right=of cam,yshift=8mm] (clf) {frozen classifier\\$p(\text{away})$};
+\node[n,right=of cam,yshift=-8mm] (flow) {face tracker +\\Lucas--Kanade flow\\head motion};
+\node[n,right=12mm of clf,yshift=-8mm] (pol) {decision method\\(7 compared)};
+\node[o,right=of pol] (out) {on screen /\\away};
+\draw[ar](cam)--(clf);\draw[ar](cam)--(flow);\draw[ar](clf)--(pol);\draw[ar](flow)--(pol);\draw[ar](pol)--(out);
+\end{tikzpicture}\\[2pt]
+{\small grey = existed before, \textcolor{new}{green = new in this project}}
+\end{center}
+\begin{enumerate}
+\item \textbf{Head-motion tracker}: finds the face, picks corner points on it, and follows them with
+pyramidal Lucas--Kanade optical flow. Output: how far the head moved, in face widths per frame
+(about 4\,ms per frame).
+\item \textbf{Two new decision methods} that use motion (FlowGated and FlowReturn, table below).
+\item \textbf{An evaluation setup}: a voice-guided recorder (12 clips, 9.5 minutes), an annotation tool in
+which every look-away and return was placed on its exact frame by hand (130 events), and timing
+metrics: false switches, missed transitions, and response latency. All tuning used 4-fold
+cross-validation, so every clip was scored by settings that never saw it.
+\item \textbf{A live demo}:
+\href{https://huggingface.co/spaces/Mohamedhiba/focusedAI-demo}{huggingface.co/spaces/Mohamedhiba/focusedAI-demo}.
+\end{enumerate}
+
+\section*{3.\quad The methods compared}
+\renewcommand{\arraystretch}{1.25}
+\noindent\begin{tabular}{@{}>{\raggedright}p{3.3cm}cc>{\raggedright\arraybackslash}p{8.6cm}@{}}
+\toprule
+Method & Classifier & Motion & How it decides \\\midrule
+\textcolor{old}{Raw classifier} & \checkmark & & Takes the top label on every frame. No memory, so it flickers. \\
+\textcolor{old}{Demo (as deployed)} & \checkmark & & The original demo logic, including the freeze bug. \\
+\textcolor{old}{Demo logic (tuned)} & \checkmark & & Same logic, bug fixed, settings tuned. \\
+\textcolor{old}{EMA + hysteresis} & \checkmark & & Averages $p(\text{away})$ over time; switches above one threshold, back below a lower one. The main baseline. \\
+\textcolor{new}{Flow only} & & \checkmark & Away when the head has moved far from its resting position or the face disappears; back when it returns. \\
+\textcolor{new}{\textbf{FlowReturn}} & & \checkmark & Away on a quick head movement; back when the head moves back the way it came. \\
+\textcolor{new}{\textbf{FlowGated}} & \checkmark & \checkmark & EMA + hysteresis that reacts fast while the head moves and smooths heavily while it is still. The proposed fusion. \\
+\bottomrule
+\end{tabular}
+
+\section*{4.\quad Results (held-out, 12 clips, 130 events)}
+\noindent\begin{tabular}{@{}lccccc@{}}
+\toprule
+Method & False switches/min $\downarrow$ & Missed $\downarrow$ & Event F1 $\uparrow$ & Median latency $\downarrow$ \\\midrule
+Raw classifier & 75.8 & 34\% & 0.18 & 0.04\,s \\
+Demo (as deployed) & 7.8 & 82\% & 0.21 & 0.30\,s \\
+Demo logic (tuned) & 22.7 & 58\% & 0.27 & 0.07\,s \\
+EMA + hysteresis & \textbf{6.8} & 75\% & 0.28 & 0.17\,s \\
+Flow only & 9.0 & 69\% & 0.31 & 0.17\,s \\
+\rowcolor{hl} FlowReturn & 9.9 & \textbf{68\%} & \textbf{0.32} & \textbf{0.04\,s} \\
+FlowGated & 11.5 & 72\% & 0.26 & 0.16\,s \\
+\bottomrule
+\end{tabular}\\[3pt]
+{\small Event F1 combines catching real transitions with not raising false ones (1 = perfect). A detection
+counts if it lands within 1\,s of the hand-labelled frame. The raw classifier ``misses'' few only because
+it switches 76 times a minute.}
+
+\section*{5.\quad What we learned}
+\begin{enumerate}
+\item \textbf{The old classifier doesn't transfer to this webcam.} It separates away from on-screen frames
+with an ROC AUC of 0.63 (0.5 = coin flip). Every method that relies on it misses most transitions.
+\item \textbf{FlowGated (classifier + motion) was not significantly better than plain smoothing.}
+Motion opens the gate at the right moments, but there is no classifier evidence for it to pass through.
+\item \textbf{Motion alone did best.} FlowReturn had the highest event F1 and reacted 0.15\,s faster than
+the old flow-only rule, a statistically significant gain (95\% CI $-0.28$ to $-0.02$\,s).
+\item \textbf{Why motion can't do much better here}: the subject's head turns were small. A threshold that
+catches 77\% of turns also fires 18.6 times a minute during normal on-screen movement. Phone glances
+(clear head-down motion) are easy, with 85--100\% caught. Eye-only glances barely move the head and are
+missed by every method.
+\item \textbf{The deployed demo logic had a real bug}: it can freeze on one label forever.
+\end{enumerate}
+
+\begin{figure}[h]\centering
+\includegraphics[width=.47\linewidth]{tradeoff.pdf}\hfill
+\includegraphics[width=.51\linewidth]{timeline_s01_normal_04.pdf}
+\caption{\small Left: false switches vs.\ response latency as each method's smoothing is varied (lower-left
+is better). FlowGated sits on the EMA curve, not below it; the motion-only FlowReturn curve lies to the
+left of EMA (similar false-switch rates, roughly 0.15\,s sooner). Right: one clip. Top is head motion, middle
+is the classifier's $p(\text{away})$ with the true away periods shaded, bottom compares decisions with
+the truth. The classifier's output hardly follows the real look-aways.}
+\end{figure}
+
+\section*{6.\quad Next steps}
+\begin{itemize}
+\item Replace or retrain the frame classifier on webcam-like data. That is the biggest bottleneck.
+\item Add a gaze (eye-direction) estimator to catch eye-only glances.
+\item Record more people. All results come from one person with one webcam.
+\end{itemize}
+\noindent Full details: \texttt{report/report.pdf}. Code: \href{https://github.com/mohamedhiba/focusedAI}{github.com/mohamedhiba/focusedAI}.
+\end{document}

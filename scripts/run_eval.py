@@ -162,7 +162,7 @@ def make_figures(out, methods_params, clip_ids, tol, curves):
     import matplotlib.pyplot as plt
     plt.rcParams.update({"font.size": 9, "axes.spines.top": False, "axes.spines.right": False})
     colors = {"RawArgmax": "#999999", "DemoAsDeployed": "#c9a227", "DemoBaseline": "#8c6bb1",
-              "EmaSchmitt": "#1f5fa6", "FlowOnly": "#d2781e", "FlowGated": "#1e8c5a"}
+              "EmaSchmitt": "#1f5fa6", "FlowOnly": "#d2781e", "FlowReturn": "#c0392b", "FlowGated": "#1e8c5a"}
 
     # trade-off curves
     fig, ax = plt.subplots(figsize=(5.2, 3.6))
@@ -179,8 +179,8 @@ def make_figures(out, methods_params, clip_ids, tol, curves):
     for cid in show:
         d = DATA[cid]; t = d["t"] - d["t"][0]
         ai = d["labels"].index("distracted")
-        fig, axs = plt.subplots(3, 1, figsize=(7.5, 4.4), sharex=True, gridspec_kw=dict(height_ratios=[1, 1.4, 1.5]))
-        axs[0].plot(t, d["feats"]["mag"], color=colors["FlowOnly"], lw=0.8)
+        fig, axs = plt.subplots(3, 1, figsize=(7.5, 4.8), sharex=True, gridspec_kw=dict(height_ratios=[1, 1.4, 1.9]))
+        axs[0].plot(t, d["feats"]["mag"], color="#d2781e", lw=0.8)
         axs[0].axhline(methods_params["FlowGated"]["tau_m"], ls="--", color="k", lw=0.6)
         axs[0].set_ylabel("motion\n(fw/frame)")
         lost = d["feats"]["face"] < 0.5
@@ -188,7 +188,7 @@ def make_figures(out, methods_params, clip_ids, tol, curves):
         axs[1].plot(t, d["probs"][:, ai], color="#888888", lw=0.6)
         axs[1].fill_between(t, 0, 1, where=d["gt_states"] == 1, color="#c83c3c", alpha=0.12, step="mid", lw=0)
         axs[1].set_ylim(0, 1); axs[1].set_ylabel("p(away)")
-        rows = ["GT"] + [m for m in ["RawArgmax", "EmaSchmitt", "FlowGated"]]
+        rows = ["GT"] + [m for m in ["RawArgmax", "EmaSchmitt", "FlowGated", "FlowReturn"] if m in methods_params]
         for k, m in enumerate(rows):
             st = d["gt_states"] if m == "GT" else run_method(m, methods_params[m], cid)
             y0 = len(rows) - 1 - k
@@ -312,7 +312,8 @@ def main():
         # trade-off curves: sweep the main smoothing knob around the all-clip optimum
         sweeps = {"EmaSchmitt": ("s", [0.0, 0.3, 0.5, 0.7, 0.8, 0.85, 0.9, 0.95, 0.97]),
                   "DemoBaseline": ("smooth", [0.0, 0.3, 0.5, 0.7, 0.8, 0.9, 0.95, 0.97]),
-                  "FlowGated": ("s_slow", [0.5, 0.7, 0.8, 0.85, 0.9, 0.95, 0.97, 0.98])}
+                  "FlowGated": ("s_slow", [0.5, 0.7, 0.8, 0.85, 0.9, 0.95, 0.97, 0.98]),
+                  "FlowReturn": ("tau_on", [0.03, 0.05, 0.08, 0.1, 0.12, 0.16, 0.2, 0.25])}
         curves = {}
         for m, (knob, vals) in sweeps.items():
             if m in all_params:
