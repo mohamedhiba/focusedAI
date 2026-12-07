@@ -439,6 +439,9 @@ helps the frozen classifier above detect when someone looks away from the screen
 with the existing smoothing logic. Plan: [`PLAN.md`](PLAN.md). Concepts explained from scratch:
 [`docs/focusedAI_CV_Project_Guide.pdf`](docs/focusedAI_CV_Project_Guide.pdf). Report: [`report/`](report/).
 
+**Live demo:** https://huggingface.co/spaces/Mohamedhiba/focusedAI-demo (allow the webcam, press record).
+Run it locally with `python demo/flow_app.py`.
+
 | File | What it does |
 |---|---|
 | `focusedai/frame_model.py` | Frozen classifier with the demo's calibration: frame → probabilities |
