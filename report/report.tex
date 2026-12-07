@@ -37,7 +37,10 @@ switches per minute, missed \rFlowGatedmissrate{} of the transitions and respond
 latency of \rFlowGatedlatencymedian{}\,s, compared with \rEmaSchmittfspermin{}, \rEmaSchmittmissrate{} and
 \rEmaSchmittlatencymedian{}\,s for the same smoothing without motion gating. The paired bootstrap 95\%
 interval for the change in median latency is [\pdlatencymedianlo, \pdlatencymedianhi]\,s, and for false
-switches per minute [\pdfsperminlo, \pdfsperminhi].
+switches per minute [\pdfsperminlo, \pdfsperminhi]. Both intervals contain zero: on this data motion
+gating did not measurably improve on plain smoothing. The limiting factor is the frozen classifier, which
+separates away from on-screen frames with an ROC AUC of only \metaauc{} on this webcam; a motion-only
+detector that ignores the classifier reached the highest event F1 (\rFlowOnlyeventf{}).
 \end{abstract}
 
 \section{Introduction}
@@ -157,15 +160,19 @@ face missing for $n_{lost}$ frames raises $p_t(\text{away})$ to at least $p_{los
 
 \section{Experimental setup}
 
-\paragraph{Data.} We recorded \metanclips{} clips at 30\,FPS (640$\times$480) with the laptop webcam,
+\paragraph{Data.} We recorded \metanclips{} clips at 640$\times$480 (the webcam delivered about 23\,FPS; all timing uses per-frame timestamps) with the laptop webcam,
 \metaminutes{} minutes in total. A recording script speaks randomised cues (``left'', ``right'',
 ``up'', ``phone'', ``eyes left/right'', ``back''), so the subject never has to read the screen to know
 what to do, and also cues distractor actions performed while still looking at the screen (nodding,
 leaning back, touching the face, stretching). Each clip contains about five look-aways of 1.5--4\,s and
 two distractors. Look-aways are categorised as head turns, looking down at a phone, and eye-only
-glances. \todo{Describe conditions actually recorded: lighting, glasses, number of subjects.}
+glances. All clips show one subject (the author), indoors in the evening under warm room lighting, wearing glasses
+throughout. The session varied the distance to the camera (normal, further back, closer); the planned
+``glasses'' condition is not distinct because glasses were worn in every clip. Ten clips are cued
+(45\,s each) and two are uncued ``free'' clips (60\,s each) in which the subject used the computer
+naturally and looked away when they would normally.
 
-\paragraph{Annotation.} Cue times are only approximate (people react 0.3--1\,s after a cue), so every
+\paragraph{Annotation.} Cue times are only approximate (the hand-placed events lie a median of 1.7\,s after the start of the spoken cue), so every
 event was placed on the exact frame in a custom annotation tool: \emph{away} is the first frame where the
 head or eyes clearly start leaving the screen; \emph{back} is the first frame where the gaze is back on
 the screen. Only clips whose events were all checked by hand are used. Labels were never derived from
@@ -206,7 +213,11 @@ to \rEmaSchmittfspermin{} at a median latency of \rEmaSchmittlatencymedian{}\,s.
 \pdmissrate{} in miss rate ([\pdmissratelo, \pdmissratehi]), and \pdlatencymedian{}\,s in median latency
 ([\pdlatencymedianlo, \pdlatencymedianhi]). The deployed demo logic misses
 \rDemoAsDeployedmisses{} of \rDemoAsDeployedngt{} transitions.
-\todo{One or two sentences interpreting the comparison once real results are in.}
+None of the paired differences is significant: every interval contains zero, and the point estimates
+favour EMA + hysteresis on false switches and FlowGated only marginally on misses. Every smoothed method
+misses most transitions (miss rate 0.69--0.82), so the comparison is dominated by the weak classifier
+signal rather than by the smoothing logic. Flow only, which never looks at the classifier, achieves the
+best event F1 (\rFlowOnlyeventf{}) and the lowest miss rate among the smoothed methods.
 
 \begin{figure}[t]
 \centering
@@ -218,11 +229,14 @@ the tolerance and count as misses and false switches, so the curves turn upward.
 \end{figure}
 
 \paragraph{Trade-off.} Figure~\ref{fig:tradeoff} sweeps each method's smoothing factor.
-\todo{Describe whether the FlowGated curve lies below the baseline curves.}
+The FlowGated points cluster at a median latency of about 0.13--0.15\,s and 9--11 false switches per
+minute. That is roughly on the EMA + hysteresis curve, not below it: EMA reaches the same false-switch
+rate at a similar latency, and fewer false switches only by giving up latency. On this data, motion
+gating does not move the trade-off curve.
 
 \begin{table}[t]
 \centering\small
-\input{\resdir/category.tex}
+\resizebox{\linewidth}{!}{\input{\resdir/category.tex}}
 \caption{Miss rate by look-away category, and false switches that occurred during distractor actions
 (held-out).}
 \label{tab:cat}
@@ -232,7 +246,11 @@ the tolerance and count as misses and false switches, so the curves turn upward.
 Eye-only glances produce little or no head motion, so flow-only cannot detect them and FlowGated can
 only fall back on the classifier. Distractor actions move the head without a look-away; false switches
 during them measure how often motion opens the gate for the wrong reason.
-\todo{Report what happened per category.}
+Eye-only glances are missed 84--86\% of the time by every smoothed method, confirming that neither
+head motion nor this classifier sees them; raw argmax misses fewer only because it switches constantly.
+Phone glances, which involve a clear downward head movement, benefit most from motion: Flow only misses
+44\% of them against 70\% for EMA + hysteresis. Distractors rarely fooled the gate: FlowGated made 4 false
+switches during distractor actions, the fewest of all methods (EMA + hysteresis: 6).
 
 \begin{figure}[t]
 \centering
@@ -254,13 +272,28 @@ including preprocessing (batched, Apple M3 Pro). The motion branch therefore fit
 a 30\,FPS budget.
 
 \section{Discussion and limitations}
-\todo{Discuss the results: does motion gating break the smoothing trade-off? Which failure cases
-remain (Figure~\ref{fig:timeline})?}
+On this data, motion gating does not break the smoothing trade-off. The motion branch itself works: a
+face was tracked in almost every frame, flow was valid in almost every frame, and head turns and phone
+glances produce clear motion peaks (Figure~\ref{fig:timeline}, top). The gate opens at the right moments,
+but it can only speed up a decision the classifier supports, and here it rarely does.
+Figure~\ref{fig:timeline} shows the typical failure. Across eight look-aways $p_t(\text{away})$ stays
+between about 0.25 and 0.5 and never clearly rises, so both EMA + hysteresis and FlowGated stay ``on
+screen'' for the whole clip and miss every transition. The largest change in $p_t(\text{away})$ in this
+clip comes during a face-touch distractor (8.5--11.3\,s), where it drops to about 0.1: the classifier
+reacts to the hand in front of the face more than to where the subject is looking. The phone glances at
+5\,s and 16\,s show why gating cannot help: the motion peaks open the gate, but there is no classifier
+evidence for it to pass through.
+
+That Flow only, which uses no classifier at all, beats every classifier-based method on event F1 suggests
+that, for this user and camera, the motion signal carries more information about look-aways than the
+frozen classifier. The proposed fusion is therefore limited by its weakest input; with a classifier that
+transfers to the deployment camera, the same gating logic could behave very differently, and that remains
+untested.
 
 \begin{itemize}
 \item \textbf{Eyes versus head.} Sparse flow on the face measures head motion. Eye-only glances move the
 eyes by a few pixels and are invisible to it; a gaze estimator~\cite{zhang2015} would be needed.
-\item \textbf{Single subject and setting.} The clips come from \todo{one} person with one webcam, so the
+\item \textbf{Single subject and setting.} The clips come from one person with one webcam, so the
 tuned thresholds may not transfer; the normalisation by face width reduces, but does not remove, this
 dependence.
 \item \textbf{Scripted behaviour.} Cued look-aways are cleaner than natural ones.
@@ -272,7 +305,13 @@ would raise all methods.
 \end{itemize}
 
 \section{Conclusion}
-\todo{Two or three sentences with the answer to the research question.}
+Lucas--Kanade optical flow on facial feature points is cheap (about \metaflowms\,ms per frame) and
+reliably measures head motion on a laptop webcam. Using it to gate the smoothing of a frozen frame
+classifier did not significantly reduce false switches, misses or latency compared with plain EMA +
+hysteresis on \metanclips{} clips of one subject, because the classifier barely separates away from
+on-screen frames on this camera (AUC \metaauc{}). Head motion on its own was the most useful signal,
+which points to improving or replacing the frame classifier, and adding a gaze estimator for eye-only
+glances, as the next steps.
 
 \begin{thebibliography}{10}\small
 \bibitem{lucas1981} B.~D. Lucas and T.~Kanade. An iterative image registration technique with an
