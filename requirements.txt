@@ -1,8 +1,10 @@
 torch>=2.2
 torchvision>=0.17
 gradio>=4.44.1
-opencv-python
+opencv-python>=4.8,<5   # OpenCV 5 dropped CascadeClassifier
 numpy
 scikit-learn
 Pillow
 huggingface_hub
+matplotlib
+pytest
