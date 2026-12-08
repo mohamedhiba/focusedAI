@@ -16,7 +16,7 @@ import numpy as np
 
 from .preproc import face_cascade
 
-FEATURE_KEYS = ["face", "valid", "dx", "dy", "mag", "frac", "npts", "fw", "fx", "fy", "ms"]
+FEATURE_KEYS = ["face", "valid", "dx", "dy", "mag", "frac", "npts", "fw", "fx", "fy", "ms", "sxy", "rot"]
 
 
 @dataclass
@@ -63,6 +63,10 @@ class FaceFlowTracker:
     fw    face width used for normalisation (px; last known)
     fx,fy face-box centre / frame size (NaN when no face this frame)
     ms    processing time of this call (ms)
+    sxy   log(horizontal scale / vertical scale) of an affine transform fitted (RANSAC) to the tracked
+          points from the previous frame: negative while the face gets narrower (head yaw away),
+          positive while it widens again; 0 if not valid
+    rot   in-plane rotation of that affine transform (radians per frame); 0 if not valid
     """
 
     def __init__(self, cfg: Optional[FlowConfig] = None, detector: Optional[Detector] = None):
@@ -97,7 +101,7 @@ class FaceFlowTracker:
         if box is not None:
             self.box = box
             self.fw = float(box[2])
-        out = dict(face=int(box is not None), valid=0, dx=0.0, dy=0.0, mag=0.0, frac=0.0, npts=0,
+        out = dict(face=int(box is not None), valid=0, dx=0.0, dy=0.0, mag=0.0, frac=0.0, npts=0, sxy=0.0, rot=0.0,
                    fw=float(self.fw or 0.0),
                    fx=(box[0] + box[2] / 2) / W if box is not None else np.nan,
                    fy=(box[1] + box[3] / 2) / H if box is not None else np.nan)
@@ -116,6 +120,13 @@ class FaceFlowTracker:
                 dx, dy = np.median(d, axis=0) / self.fw
                 out.update(valid=1, dx=float(dx), dy=float(dy), mag=float(np.hypot(dx, dy)))
                 self.last_flow = (self.pts.reshape(-1, 2)[good], p1.reshape(-1, 2)[good])
+                A, _ = cv2.estimateAffine2D(self.last_flow[0], self.last_flow[1], method=cv2.RANSAC,
+                                            ransacReprojThreshold=1.0)
+                if A is not None:
+                    sx, sy = np.hypot(A[0, 0], A[1, 0]), np.hypot(A[0, 1], A[1, 1])
+                    if sx > 0 and sy > 0:
+                        out["sxy"] = float(np.log(sx / sy))
+                    out["rot"] = float(np.arctan2(A[1, 0], A[0, 0]))
             self.pts = p1[good].reshape(-1, 1, 2) if n_good > 0 else None
 
         self.since_seed += 1

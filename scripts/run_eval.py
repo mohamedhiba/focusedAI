@@ -44,7 +44,9 @@ def method_grids(away_index: int, labels):
         "FlowOnly": grid(tau_on=[0.1, 0.15, 0.25, 0.35, 0.5], tau_off=[0.05, 0.1, 0.15],
                          lost_frames=[3, 6, 10], back_frames=[3, 6, 10]),
         "FlowReturn": grid(win=[5, 10, 15], tau_on=[0.03, 0.05, 0.08, 0.12], ret_frac=[0.3, 0.5, 0.7],
-                           min_away=[0, 5, 10], lost_frames=[3, 6], back_frames=[3, 6]),
+                           min_away=[0, 5, 10], lost_frames=[3, 6], back_frames=[3, 6], k_yaw=[0.0]),
+        "FlowReturnYaw": grid(win=[5, 10, 15], tau_on=[0.03, 0.05, 0.08, 0.12], ret_frac=[0.3, 0.5, 0.7],
+                              min_away=[0, 5, 10], lost_frames=[6], back_frames=[6], k_yaw=[0.5, 1.0, 2.0, 4.0]),
         "FlowGated": [g for g in grid(away_index=[away_index], s_slow=[0.85, 0.9, 0.95], s_fast=[0.0, 0.3, 0.5],
                                       hi=[0.6, 0.7], lo=[0.3, 0.4], mid_fast=[0.5],
                                       tau_m=[0.006, 0.01, 0.015, 0.025], hold=[8, 15, 30],
@@ -53,12 +55,12 @@ def method_grids(away_index: int, labels):
     return G
 
 
-POLICY_CLASS = {"DemoAsDeployed": "DemoBaseline"}
+POLICY_CLASS = {"DemoAsDeployed": "DemoBaseline", "FlowReturnYaw": "FlowReturn"}
 DISPLAY = {
     "RawArgmax": "Raw argmax", "DemoAsDeployed": "Demo (as deployed)", "DemoBaseline": "Demo logic (tuned)",
-    "EmaSchmitt": "EMA + hysteresis", "FlowOnly": "Flow only", "FlowReturn": "FlowReturn (motion only)", "FlowGated": "FlowGated (ours)",
+    "EmaSchmitt": "EMA + hysteresis", "FlowOnly": "Flow only", "FlowReturn": "FlowReturn (motion only)", "FlowReturnYaw": "FlowReturn + yaw", "FlowGated": "FlowGated (ours)",
 }
-ORDER = ["RawArgmax", "DemoAsDeployed", "DemoBaseline", "EmaSchmitt", "FlowOnly", "FlowReturn", "FlowGated"]
+ORDER = ["RawArgmax", "DemoAsDeployed", "DemoBaseline", "EmaSchmitt", "FlowOnly", "FlowReturn", "FlowReturnYaw", "FlowGated"]
 
 # ------------------------------------------------------------------ data (module globals for worker processes)
 
@@ -162,7 +164,7 @@ def make_figures(out, methods_params, clip_ids, tol, curves):
     import matplotlib.pyplot as plt
     plt.rcParams.update({"font.size": 9, "axes.spines.top": False, "axes.spines.right": False})
     colors = {"RawArgmax": "#999999", "DemoAsDeployed": "#c9a227", "DemoBaseline": "#8c6bb1",
-              "EmaSchmitt": "#1f5fa6", "FlowOnly": "#d2781e", "FlowReturn": "#c0392b", "FlowGated": "#1e8c5a"}
+              "EmaSchmitt": "#1f5fa6", "FlowOnly": "#d2781e", "FlowReturn": "#c0392b", "FlowReturnYaw": "#7b2d8b", "FlowGated": "#1e8c5a"}
 
     # trade-off curves
     fig, ax = plt.subplots(figsize=(5.2, 3.6))
@@ -242,7 +244,7 @@ def write_category_table(out, results):
     open(os.path.join(out, "category.tex"), "w").write("\n".join(tex) + "\n")
 
 
-def write_numbers(out, results, paired, meta, paired2=None):
+def write_numbers(out, results, paired, meta, paired2=None, paired3=None):
     """LaTeX macros so the report quotes numbers straight from the results."""
     def cs(s):  # LaTeX command names may only contain letters
         s = s.replace("90", "ninety")
@@ -256,7 +258,7 @@ def write_numbers(out, results, paired, meta, paired2=None):
             lines.append(f"{name(m, k.replace('_', ''))}{{{fmt(a[k])}}}")
         lines.append(f"{name(m, 'misses')}{{{a['misses']}}}")
         lines.append(f"{name(m, 'ngt')}{{{a['n_gt']}}}")
-    for prefix, pp in [("pd", paired), ("pr", paired2 or {})]:
+    for prefix, pp in [("pd", paired), ("pr", paired2 or {}), ("py", paired3 or {})]:
         for k, v in pp.items():
             kk = cs(k)
             lines.append(f"\\newcommand{{\\{prefix}{kk}}}{{{fmt(v['mean'])}}}")
@@ -331,6 +333,10 @@ def main():
     if "FlowOnly" in heldout and "FlowReturn" in heldout:
         for key in ["fs_per_min", "miss_rate", "event_f1", "latency_median"]:
             paired2[key] = paired_bootstrap(heldout["FlowOnly"], heldout["FlowReturn"], key)
+    paired3 = {}
+    if "FlowReturn" in heldout and "FlowReturnYaw" in heldout:
+        for key in ["fs_per_min", "miss_rate", "event_f1", "latency_median"]:
+            paired3[key] = paired_bootstrap(heldout["FlowReturn"], heldout["FlowReturnYaw"], key)
 
     # does the frozen classifier separate away from on-screen at all on this webcam?
     from sklearn.metrics import roc_auc_score
@@ -355,7 +361,7 @@ def main():
     meta.update(clfms=fmt(diag["clf_ms_per_frame_batched"], 1), pawayaway=fmt(diag["p_away_when_away"]),
                 pawayscreen=fmt(diag["p_away_when_screen"]), awayfrac=fmt(100 * diag["away_fraction"], 0),
                 timelinea=shown[0], timelineb=shown[min(1, len(shown) - 1)])
-    write_numbers(args.out, results, paired, meta, paired2)
+    write_numbers(args.out, results, paired, meta, paired2, paired3)
     write_category_table(args.out, results)
     clean = lambda d: {k: v for k, v in d.items() if k != "labels"}
     json.dump({"heldout": results, "ci95": ci, "paired_FlowGated_minus_EmaSchmitt": paired,
@@ -368,6 +374,8 @@ def main():
     print("\nHeld-out results (each clip scored by parameters tuned without it):\n")
     print(table)
     print("\nClassifier diagnostics:", json.dumps(diag, indent=1))
+    for k, v in paired3.items():
+        print(f"FlowReturnYaw - FlowReturn {k}: {v['mean']:+.3f} [{v['lo']:+.3f}, {v['hi']:+.3f}]")
     for k, v in paired2.items():
         print(f"FlowReturn - FlowOnly {k}: {v['mean']:+.3f} [{v['lo']:+.3f}, {v['hi']:+.3f}]")
     if paired:
