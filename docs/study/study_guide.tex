@@ -1,0 +1,824 @@
+\documentclass[11pt]{article}
+\usepackage[margin=0.9in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usetikzlibrary{arrows.meta,positioning,calc,decorations.pathreplacing,fit}
+\usepackage{tcolorbox}
+\tcbuselibrary{breakable}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,urlcolor=blue!60!black]{hyperref}
+\usepackage{xcolor}
+\definecolor{sig}{RGB}{24,95,165}
+\definecolor{copy}{RGB}{140,140,140}
+\definecolor{bad}{RGB}{200,60,60}
+\definecolor{good}{RGB}{30,130,90}
+\definecolor{mot}{RGB}{210,120,30}
+\newtcolorbox{idea}{colback=blue!4,colframe=sig,title=Core idea,fonttitle=\bfseries,breakable}
+\newtcolorbox{ex}[1][]{colback=green!4,colframe=good,title={Worked example#1},fonttitle=\bfseries,breakable}
+\newtcolorbox{chk}{colback=yellow!8,colframe=orange!70!black,title=Check yourself (cover the answer first),fonttitle=\bfseries,breakable}
+\newtcolorbox{trap}{colback=red!4,colframe=bad,title=Trap,fonttitle=\bfseries,breakable}
+\newtcolorbox{say}{colback=black!3,colframe=black!60,title=How to say it in the presentation,fonttitle=\bfseries,breakable}
+\setlist{nosep}
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+
+\title{\textbf{Study Guide: Optical Flow for Webcam Look-Away Detection}\\[4pt]
+\large What we built, what the numbers say, and why it did not beat the baseline}
+\date{December 2026}
+\author{}
+
+\begin{document}
+\maketitle
+\vspace{-2em}
+
+\section*{The whole story in one minute}
+
+\begin{enumerate}[leftmargin=1.5em,itemsep=3pt]
+\item \textbf{The app.} focusedAI looks at each webcam frame and a small neural network (the
+\emph{classifier}) says: \emph{focused}, \emph{neutral} or \emph{distracted}. We never retrained it.
+\item \textbf{The problem.} Looking at single frames makes the answer \emph{flicker}. The usual fix is
+smoothing (averaging over time), but smoothing makes the answer \emph{late}. You trade flicker for lag.
+\item \textbf{The idea.} Use optical flow (Lucas--Kanade) to measure how much the head is moving.
+Head still $\Rightarrow$ smooth a lot (kill flicker). Head moving $\Rightarrow$ smooth a little (react
+fast). That method is \textbf{FlowGated}.
+\item \textbf{The test.} 12 webcam clips (9.5 minutes, 130 hand-labelled look-away/back events).
+Count false switches, missed events and delay. Tune every method fairly and test on clips it did not see.
+\item \textbf{The result.} FlowGated was \emph{not} better than plain smoothing. The surprise: a
+detector that uses \emph{only} head motion and ignores the classifier (\textbf{FlowReturn}) got the
+best score of all (event F1 0.32).
+\item \textbf{Why.} (a) The classifier barely works on this webcam (AUC 0.63), so there is little
+signal for FlowGated to speed up. (b) Small head turns move the head about as much as fidgeting, and
+eye-only glances move it not at all, so motion alone cannot catch everything. (c) 12 clips of one
+person is a small test, so small differences are not statistically clear.
+\end{enumerate}
+
+\textbf{The one sentence to remember:} \emph{motion can only speed up a decision that the classifier
+already supports; our classifier does not support it on this camera, so the fusion could not help,
+but motion alone turned out to be the most useful signal we had.}
+
+
+
+%=====================================================================
+\section{The problem: flicker versus lag}
+
+\begin{idea}
+The classifier sees one frame at a time. Every frame it gives a number $p_t(\text{away})$ between 0
+and 1. If we simply say ``away when $p_t > 0.5$'' (called \emph{raw argmax}), the answer jumps back and
+forth many times per second, because the number is noisy. Each wrong jump is a \textbf{false switch}.
+
+\emph{Smoothing} averages recent frames so one noisy frame cannot flip the answer. But averaging means
+a real change also needs several frames to show up, so the answer comes \textbf{late}.
+
+\textbf{More smoothing = fewer false switches but more delay.} That is the trade-off the whole project
+is about. Our question: can head motion let us get both?
+\end{idea}
+
+\begin{center}
+\begin{tikzpicture}[x=0.55cm,y=0.9cm]
+\draw[->] (0,0) -- (21,0) node[right,font=\small]{time};
+\foreach \y/\l in {3/truth,2/raw,1/smoothed}{\node[left,font=\small] at (0,\y) {\l};}
+% truth
+\draw[thick] (0,2.7)--(7,2.7)--(7,3.3)--(14,3.3)--(14,2.7)--(21,2.7);
+\node[font=\scriptsize] at (10.5,3.55) {away};
+% raw flicker
+\draw[thick,bad] (0,1.7)--(2,1.7)--(2,2.3)--(2.6,2.3)--(2.6,1.7)--(7,1.7)--(7,2.3)--(9,2.3)--(9,1.7)--(9.5,1.7)--(9.5,2.3)--(14,2.3)--(14,1.7)--(17,1.7)--(17,2.3)--(17.5,2.3)--(17.5,1.7)--(21,1.7);
+\node[font=\scriptsize,bad] at (2.3,2.55) {false};
+\node[font=\scriptsize,bad] at (17.3,2.55) {false};
+% smoothed late
+\draw[thick,sig] (0,0.7)--(9,0.7)--(9,1.3)--(16,1.3)--(16,0.7)--(21,0.7);
+\draw[<->,mot] (7,0.45)--(9,0.45) node[midway,below,font=\scriptsize]{late};
+\draw[<->,mot] (14,0.45)--(16,0.45) node[midway,below,font=\scriptsize]{late};
+\end{tikzpicture}
+\end{center}
+{\small Illustration. Red: raw answer reacts at once but flickers. Blue: smoothed answer is clean but late.}
+
+\begin{ex}[: raw answer versus smoothing on ten frames]
+The classifier gives these $p_t(\text{away})$ over 10 frames. The person truly looks away at frame 4
+and comes back at frame 7.
+\[
+p = (0.30,\ 0.65,\ 0.30,\ 0.35,\ 0.70,\ 0.75,\ 0.80,\ 0.40,\ 0.30,\ 0.20)
+\]
+\textbf{Step 1: raw answer.} Away whenever $p_t>0.5$. That is frames 1, 4, 5, 6. So the raw answer
+switches to away at frame 1, back at frame 2, away at frame 4, back at frame 7. Four switches.
+
+\textbf{Step 2: compare with the truth.} The truth has two switches: away at 4, back at 7. The raw
+answer gets both right with zero delay, but the switches at frames 1 and 2 are \emph{false switches}
+(frame 1 was a single noisy frame).
+
+\textbf{Step 3: what smoothing will do.} In Section~\ref{sec:ema} we run smoothing on the same numbers
+and see that it removes the two false switches but reports ``back'' at frame 9 instead of 7: two frames
+late. At 23 frames per second, that is about 0.09\,s.
+\end{ex}
+
+\begin{chk}
+Why can't we just pick ``very heavy smoothing'' and be done?
+
+\textbf{Answer:} because heavy smoothing makes every real look-away get reported late, and short
+glances (1--2\,s) may finish before the smoothed value ever crosses the threshold, so they are
+\emph{missed} completely.
+\end{chk}
+
+%=====================================================================
+\section{How we score a method}\label{sec:metrics}
+
+\begin{idea}
+We do not care about every frame; we care about the \emph{moments of change} (events): ``went away''
+and ``came back''. A person marked the exact frame of every event by hand (130 events in total).
+
+\begin{itemize}
+\item A predicted event is \textbf{matched} to a true event of the same type if it is within
+$\pm1$\,s. Closest pairs are matched first, and each event can be used only once.
+\item Unmatched predictions are \textbf{false switches} (we report them per minute).
+\item Unmatched true events are \textbf{misses}. Miss rate = misses / number of true events.
+\item \textbf{Latency} = predicted time $-$ true time, for matched pairs. We report the median.
+\item \textbf{Event F1} combines both kinds of mistakes into one number:
+\[
+P = \frac{TP}{TP+FP},\quad R=\frac{TP}{TP+FN},\quad F1=\frac{2PR}{P+R}=\frac{2\,TP}{2\,TP+FP+FN}.
+\]
+\end{itemize}
+Higher F1 is better; it is the number we used to tune every method.
+\end{idea}
+
+\begin{center}
+\begin{tikzpicture}[x=0.42cm,y=1cm]
+\draw[->] (0,0) -- (31,0) node[right,font=\small]{seconds};
+\foreach \x in {0,5,...,30}{\draw (\x,0.08)--(\x,-0.08) node[below,font=\scriptsize]{\x};}
+\node[left,font=\small] at (0,1.2) {truth};
+\node[left,font=\small] at (0,0.55) {predicted};
+\foreach \x/\c in {3/A,6/B,15/A,18/B}{\draw[thick,good] (\x,1.0)--(\x,1.4) node[above,font=\scriptsize]{\c};}
+\foreach \x/\c in {3.2/A,4.0/B,4.5/A,6.3/B,16.8/A,18.1/B}{\draw[thick,sig] (\x,0.35)--(\x,0.75);}
+\fill[good,opacity=0.12] (2,0.3) rectangle (4,1.45);
+\fill[good,opacity=0.12] (14,0.3) rectangle (16,1.45);
+\node[font=\scriptsize,align=center] at (15.5,-1.0) {A = went away, B = came back\\shaded = $\pm1$\,s around a true ``away''};
+\end{tikzpicture}
+\end{center}
+
+\begin{ex}[: scoring one 30-second clip]
+Truth: away at 3.0, back at 6.0, away at 15.0, back at 18.0 (4 events).
+Prediction: away at 3.2, back at 4.0, away at 4.5, back at 6.3, away at 16.8, back at 18.1 (6 events).
+
+\textbf{Step 1: match the ``away'' events.} 3.2 is 0.2\,s from 3.0, so they match (latency 0.2\,s).
+4.5 is 1.5\,s from 3.0 (too far, and 3.0 is already used), so it is a false switch. 16.8 is 1.8\,s from
+15.0, more than 1\,s, so 16.8 is a false switch \emph{and} 15.0 is a miss. A detection that is too late
+counts twice as bad.
+
+\textbf{Step 2: match the ``back'' events.} 6.3 matches 6.0 (latency 0.3\,s). 18.1 matches 18.0
+(latency 0.1\,s). 4.0 is 2\,s from 6.0, so it is a false switch.
+
+\textbf{Step 3: count.}
+\begin{center}
+\begin{tabular}{lccc}\toprule
+& matched (TP) & false switches (FP) & misses (FN)\\\midrule
+away & 1 & 2 (4.5, 16.8) & 1 (15.0)\\
+back & 2 & 1 (4.0) & 0\\\midrule
+total & 3 & 3 & 1\\\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Step 4: the metrics.} False switches per minute $= 3 / 0.5\,\text{min} = 6$. Miss rate
+$= 1/4 = 0.25$. Latencies are 0.2, 0.3, 0.1, so the median is 0.2\,s.
+$F1 = \dfrac{2\cdot3}{2\cdot3+3+1} = \dfrac{6}{10} = 0.6$.
+\end{ex}
+
+\begin{trap}
+Frame accuracy (percent of frames right) looks natural but is misleading here: 74\% of frames are
+on-screen, so a method that \emph{always} says ``on-screen'' gets 74\% frame accuracy and detects
+nothing. That is why we score events, not frames.
+\end{trap}
+
+\begin{chk}
+A method makes zero false switches on a clip. Is it a good method?
+
+\textbf{Answer:} not necessarily. A method that never switches has zero false switches and misses
+everything (F1 = 0). You must always look at false switches \emph{and} misses together, which is what F1 does.
+\end{chk}
+
+%=====================================================================
+\section{The frozen classifier and what ``AUC 0.63'' means}\label{sec:clf}
+
+\begin{idea}
+The classifier is MobileNetV3-Small, trained earlier on a public dataset of student photos. We kept
+it frozen on purpose so that any improvement would come from optical flow, not from retraining.
+
+To check whether it works on \emph{our} webcam, we use the \textbf{ROC AUC}. Its meaning in plain words:
+\begin{quote}
+Pick one random frame where the person is truly away and one random frame where they are on-screen.
+AUC is the probability that the away frame gets the higher $p(\text{away})$.
+\end{quote}
+AUC $=1.0$: perfect. AUC $=0.5$: a coin flip. \textbf{Ours is 0.63}: only a little better than a coin.
+\end{idea}
+
+The figure below uses the real numbers from all 13{,}100 frames. The two histograms sit almost on top
+of each other: the average $p(\text{away})$ is 0.45 when the person is away and 0.38 when on-screen.
+Only 35\% of truly-away frames go above 0.5, while 21\% of on-screen frames do.
+
+\begin{center}
+\begin{tikzpicture}
+\begin{axis}[width=13cm,height=5.2cm,ybar interval,ymin=0,xmin=0,xmax=1,
+  xlabel={$p(\text{away})$ from the classifier},ylabel={share of frames},
+  legend style={at={(0.98,0.95)},anchor=north east,font=\small},
+  xtick={0,0.1,...,1},xticklabel style={font=\scriptsize,/pgf/number format/fixed},yticklabels={}]
+\addplot[fill=sig,fill opacity=0.45,draw=sig] table{hist_screen.dat};
+\addplot[fill=bad,fill opacity=0.45,draw=bad] table{hist_away.dat};
+\legend{on-screen frames, away frames}
+\draw[dashed,thick] (axis cs:0.5,0) -- (axis cs:0.5,3.2) node[above,font=\scriptsize]{0.5};
+\end{axis}
+\end{tikzpicture}
+\end{center}
+{\small Real data from our 12 clips. A good classifier would put the red bars on the right and the
+blue bars on the left. Ours puts both in the middle.}
+
+\begin{ex}[: computing AUC by hand]
+Four away frames have $p(\text{away}) = 0.6, 0.45, 0.4, 0.3$. Four on-screen frames have
+$0.5, 0.35, 0.3, 0.2$.
+
+\textbf{Step 1: list every pair.} There are $4\times4=16$ (away, on-screen) pairs.
+
+\textbf{Step 2: score each pair.} 1 point if the away frame is higher, $\tfrac12$ if tied, 0 if lower.
+\begin{center}
+\begin{tabular}{c|cccc|c}\toprule
+away $\backslash$ screen & 0.5 & 0.35 & 0.3 & 0.2 & row total\\\midrule
+0.6 & 1 & 1 & 1 & 1 & 4\\
+0.45 & 0 & 1 & 1 & 1 & 3\\
+0.4 & 0 & 1 & 1 & 1 & 3\\
+0.3 & 0 & 0 & $\tfrac12$ & 1 & 1.5\\\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Step 3: add and divide.} Total $=11.5$, so AUC $=11.5/16 \approx 0.72$.
+
+\textbf{Step 4: interpret.} The away frame wins 72\% of the time. Ours wins 63\% of the time, which is
+even worse than this small example.
+\end{ex}
+
+\begin{trap}
+``The classifier is bad'' is not an excuse; it is a \emph{measured finding} and the main reason for the
+result. Say it with the number (AUC 0.63, mean 0.45 vs 0.38), and explain why it happens: it was trained
+on still photos of other people with other cameras and lighting, and was never adapted to this webcam.
+\end{trap}
+
+%=====================================================================
+\section{The baseline: EMA + hysteresis}\label{sec:ema}
+
+\begin{idea}
+This is the ``normal smoothing'' that FlowGated has to beat. Two parts:
+
+\textbf{1. EMA (exponential moving average):} $q_t = s\,q_{t-1} + (1-s)\,p_t$. The factor $s$ (between
+0 and 1) is how much we trust the past. $s=0.9$ is heavy smoothing, $s=0.5$ is light.
+
+\textbf{2. Hysteresis (Schmitt trigger):} use two thresholds. Switch to away when $q_t>\theta_{hi}$;
+switch back only when $q_t<\theta_{lo}$. The gap between them stops the answer from bouncing when $q_t$
+hovers near one threshold.
+
+After tuning on our data the best values were $s=0.5$, $\theta_{hi}=0.5$, $\theta_{lo}=0.4$.
+\end{idea}
+
+\begin{ex}[: the ten frames from Section 1, smoothed]
+Same $p$ as before, with $s=0.5$, $\theta_{hi}=0.5$, $\theta_{lo}=0.4$. Start $q_0=p_0$.
+
+\textbf{Step 1: compute $q_t$ one frame at a time.} For example $q_1 = 0.5\cdot0.30+0.5\cdot0.65 = 0.475$.
+
+\textbf{Step 2: apply the two thresholds} with the state remembered from the previous frame.
+\begin{center}
+\begin{tabular}{cccccc}\toprule
+frame $t$ & $p_t$ & $q_t$ & raw ($p_t>0.5$) & smoothed state & note\\\midrule
+0 & 0.30 & 0.300 & screen & screen & \\
+1 & 0.65 & 0.475 & \textcolor{bad}{away} & screen & $0.475<0.5$: no switch\\
+2 & 0.30 & 0.388 & screen & screen & \\
+3 & 0.35 & 0.369 & screen & screen & \\
+4 & 0.70 & 0.534 & away & \textbf{away} & $0.534>0.5$: switch\\
+5 & 0.75 & 0.642 & away & away & \\
+6 & 0.80 & 0.721 & away & away & \\
+7 & 0.40 & 0.561 & screen & away & still above 0.4\\
+8 & 0.30 & 0.430 & screen & away & 0.430 is not below 0.4\\
+9 & 0.20 & 0.315 & screen & \textbf{screen} & $0.315<0.4$: switch back\\\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Step 3: compare.} Raw: 4 switches, 2 of them false. Smoothed: 2 switches, both real; ``away''
+is on time, ``back'' is 2 frames late. This is the trade-off in miniature.
+\end{ex}
+
+\begin{chk}
+In this example the true away frames have $p$ around 0.75. On our real webcam the average for away
+frames is 0.45. What happens to $q_t$ during a real look-away?
+
+\textbf{Answer:} $q_t$ moves toward about 0.45, which is below $\theta_{hi}=0.5$, so the smoothed answer
+often never switches: the look-away is \emph{missed}. This is why every smoothed method misses most
+events (miss rate 0.69--0.82).
+\end{chk}
+
+%=====================================================================
+\section{Optical flow: measuring head motion}\label{sec:flow}
+
+\begin{idea}
+\textbf{Optical flow} = how far each point in the image moved between two frames.
+
+\textbf{Brightness constancy:} a point keeps its brightness while it moves. After a first-order
+(Taylor) approximation this gives one equation per pixel:
+\[
+I_x\,u + I_y\,v + I_t = 0,
+\]
+where $I_x, I_y$ are how fast brightness changes left-right and up-down, $I_t$ is how it changed between
+the frames, and $(u,v)$ is the unknown motion. One equation, two unknowns, so one pixel is not enough.
+
+\textbf{Lucas--Kanade (LK):} assume all pixels in a small window move the same way. Stack their equations
+into $A\,[u\ v]^\top = -I_t$ and solve by least squares:
+\[
+\underbrace{A^\top A}_{2\times2}\begin{bmatrix}u\\v\end{bmatrix} = -A^\top I_t .
+\]
+This only works if $A^\top A$ is well conditioned (both eigenvalues large), meaning the window has
+texture in two directions: a \emph{corner}. That is why we pick \textbf{Shi--Tomasi corners}.
+\end{idea}
+
+\begin{center}
+\begin{tikzpicture}[node distance=0.35cm,font=\small,
+  b/.style={draw,rounded corners,align=center,fill=black!3,minimum height=1cm,text width=2.0cm}]
+\node[b] (f) {webcam frame};
+\node[b,right=of f] (h) {Haar cascade finds the face box};
+\node[b,right=of h] (c) {Shi--Tomasi corners inside the face};
+\node[b,right=of c] (l) {pyramidal LK tracks them to the next frame};
+\node[b,below=0.7cm of l] (fb) {forward--backward check drops bad tracks};
+\node[b,left=of fb] (m) {median shift $\div$ face width};
+\node[b,left=of m,fill=mot!12] (o) {head motion $d_t$ and ``face lost'' flag};
+\foreach \a/\bb in {f/h,h/c,c/l,l/fb,fb/m,m/o}{\draw[-{Stealth}] (\a)--(\bb);}
+\end{tikzpicture}
+\end{center}
+
+Extra tricks, each with a reason:
+\begin{itemize}
+\item \textbf{Pyramids:} track on smaller copies of the image first, so large motions still work.
+\item \textbf{Forward--backward check:} track each point forward, then back; if it does not return to
+within 1 pixel, drop it.
+\item \textbf{Median, not mean:} a few bad points cannot drag the answer.
+\item \textbf{Divide by face width:} the same head turn gives the same number whether you sit close or far.
+\end{itemize}
+
+\begin{ex}[: solving LK for one window]
+A tiny window has 4 pixels with gradients $(I_x,I_y)$ = $(1,0),(0,1),(1,1),(2,1)$ and time differences
+$I_t = -2,-1,-3,-5$.
+
+\textbf{Step 1: build $A^\top A$.} Sum of $I_x^2 = 1+0+1+4=6$; sum of $I_xI_y = 0+0+1+2=3$;
+sum of $I_y^2=0+1+1+1=3$. So $A^\top A=\begin{bmatrix}6&3\\3&3\end{bmatrix}$.
+
+\textbf{Step 2: build $-A^\top I_t$.} $-\sum I_xI_t = -(1\cdot(-2)+0+1\cdot(-3)+2\cdot(-5)) = 15$;
+$-\sum I_yI_t = -(0+(-1)+(-3)+(-5)) = 9$.
+
+\textbf{Step 3: solve.} $6u+3v=15$ and $3u+3v=9$. Subtract: $3u=6$, so $u=2$; then $3v=9-6=3$, so $v=1$.
+The window moved 2 pixels right and 1 pixel down.
+
+\textbf{Step 4: is it trustworthy?} The eigenvalues of $A^\top A$ are about 1.15 and 7.85. Both are
+positive and not tiny, so the window has texture in two directions and the answer is reliable.
+\end{ex}
+
+\begin{ex}[: from many points to one head-motion number]
+Five tracked points moved by $u = 3.0, 2.5, 3.5, 2.8, 40.0$ pixels and $v=0.2,-0.1,0.0,0.1,-20$
+pixels. The last point is a bad track (it jumped onto the background). The face is 150 pixels wide.
+
+\textbf{Step 1: mean vs median.} Mean $u=10.36$, mean $v=-3.96$: ruined by one bad point. Median $u=3.0$,
+median $v=0.0$: the bad point is ignored.
+
+\textbf{Step 2: normalise.} $d_t = (3.0, 0.0)/150 = (0.02, 0)$ face widths per frame.
+
+\textbf{Step 3: magnitude.} $m_t=\lVert d_t\rVert = 0.02$. So the head moved 2\% of a face width this frame.
+\end{ex}
+
+\begin{trap}
+Optical flow measures \emph{head} motion, not \emph{where the eyes look}. If you move only your eyes, the
+face points do not move and the flow is close to zero. This matters a lot in Section~\ref{sec:why}.
+\end{trap}
+
+%=====================================================================
+\section{The methods we built}\label{sec:methods}
+
+\begin{idea}
+All methods see the same inputs; only the decision rule differs.
+\begin{itemize}
+\item \textbf{FlowGated (the main proposal): classifier + motion.} EMA + hysteresis whose settings
+depend on a \emph{motion gate}. Gate \emph{open} if the head moved more than $\tau_m$ in the last
+$h$ frames or the face just disappeared.
+\begin{itemize}
+\item gate closed (head still): heavy smoothing $s_{slow}$ and wide thresholds $(\theta_{hi},\theta_{lo})$
+\item gate open (head moving): light smoothing $s_{fast}$ and one middle threshold $\theta_{mid}$
+\end{itemize}
+\item \textbf{Flow only (a test, called an ablation): motion only.} Remembers a still ``home'' pose; away
+when the head drifts more than $\tau_{on}$ from home or the face is lost; back when it returns.
+\item \textbf{FlowReturn: motion only, improved.} Away when the head moves more than $\tau_{on}$
+within the last 10 frames (a burst). While away, it remembers the direction and the furthest point
+(peak). Back when the head has come back by at least half of the peak along that direction (or the face
+reappears, if it was lost).
+\item \textbf{FlowReturn + yaw:} FlowReturn plus a head-rotation signal (Section~\ref{sec:yaw}).
+\end{itemize}
+\end{idea}
+
+\begin{center}
+\begin{tikzpicture}[font=\small]
+\node[draw,rounded corners,fill=sig!8,text width=3.4cm,align=center] (c) at (0,1) {classifier\\$p_t(\text{away})$};
+\node[draw,rounded corners,fill=mot!12,text width=3.4cm,align=center] (m) at (0,-1) {optical flow\\head motion $m_t$};
+\node[draw,rounded corners,text width=3.8cm,align=center] (g) at (5.5,0) {\textbf{FlowGated}\\EMA + hysteresis, settings\\chosen by the motion gate};
+\node[draw,rounded corners,text width=3.8cm,align=center] (r) at (5.5,-2.2) {\textbf{FlowReturn}\\motion only};
+\node[draw,rounded corners,text width=2cm,align=center] (o) at (10,0) {screen / away};
+\draw[-{Stealth},thick,sig] (c)--(g);
+\draw[-{Stealth},thick,mot] (m)--(g) node[midway,below,font=\scriptsize]{gate};
+\draw[-{Stealth},thick,mot] (m)--(r);
+\draw[-{Stealth}] (g)--(o);
+\draw[-{Stealth}] (r)--(o);
+\end{tikzpicture}
+\end{center}
+
+\begin{ex}[: FlowReturn on 14 frames]
+Settings: window 10 frames, $\tau_{on}=0.12$ face widths, return fraction $0.5$, minimum 3 frames away
+(the tuned value is 10; 3 keeps the example short). Only horizontal motion $dx$ is used here.
+\begin{center}
+{\small\setlength{\tabcolsep}{4pt}\begin{tabular}{cccccl}\toprule
+frame & $dx$ & last-10 sum & shift while away & peak & state\\\midrule
+0--2 & 0.01, $-$0.01, 0 & 0.00 & -- & -- & screen\\
+3 & 0.03 & 0.03 & -- & -- & screen\\
+4 & 0.04 & 0.07 & -- & -- & screen\\
+5 & 0.04 & 0.11 & -- & -- & screen ($0.11<0.12$)\\
+6 & 0.03 & 0.14 & 0.14 & 0.14 & \textbf{away} ($0.14>0.12$)\\
+7--9 & 0 & -- & 0.14 & 0.14 & away (head holds the turn)\\
+10 & $-$0.03 & -- & 0.11 & 0.14 & away\\
+11 & $-$0.04 & -- & 0.07 & 0.14 & away (0.07 is not below 0.07)\\
+12 & $-$0.02 & -- & 0.05 & 0.14 & \textbf{screen} ($0.05<0.5\times0.14$)\\\bottomrule
+\end{tabular}}
+\end{center}
+\textbf{Step 1:} on-screen jitter (frames 0--2) sums to zero, so nothing happens.
+\textbf{Step 2:} the turn starts at frame 3; at frame 6 the 10-frame sum passes 0.12, so ``away''.
+\textbf{Step 3:} the head holds still (frames 7--9). The displacement stays at 0.14 and the state stays away.
+\textbf{Step 4:} the head turns back. ``Back'' is declared once the remaining displacement falls below
+half the peak, $0.07$, at frame 12. The head does not have to return exactly home.
+\end{ex}
+
+\begin{trap}
+Why FlowReturn beat Flow only: Flow only needed a still ``home'' pose and a large drift, so small turns
+never crossed its threshold. FlowReturn reacts to short bursts and decides ``back'' relative to how far
+you turned. Its median latency was 0.14\,s faster, and that difference \emph{is} statistically significant
+(95\% CI $[-0.28,-0.02]$\,s).
+\end{trap}
+
+%=====================================================================
+\section{Head rotation (yaw) from the tracked points}\label{sec:yaw}
+
+\begin{idea}
+When you turn your head (yaw), the face also gets \emph{narrower} in the image. We fit an affine
+transform $A$ (a $2\times2$ matrix plus a shift) to the tracked point pairs with RANSAC, and measure
+\[
+\sigma_t = \log\frac{\text{horizontal scale}}{\text{vertical scale}}
+= \log\frac{\lVert A_{:,1}\rVert}{\lVert A_{:,2}\rVert}.
+\]
+$\sigma_t<0$: the face got narrower this frame (turning away). $\sigma_t>0$: it got wider (turning back).
+\end{idea}
+
+\begin{ex}[: reading $\sigma_t$]
+The fitted matrix is $A=\begin{bmatrix}0.90&0\\0&1.00\end{bmatrix}$.
+
+\textbf{Step 1:} column 1 has length $\sqrt{0.90^2+0^2}=0.90$; column 2 has length $1.00$.
+
+\textbf{Step 2:} $\sigma_t=\log(0.90/1.00)=\log 0.90\approx-0.105$.
+
+\textbf{Step 3: interpret.} The face became 10\% narrower but not shorter: that is a head turning sideways.
+\end{ex}
+
+\textbf{Result:} it did not help. FlowReturn + yaw scored F1 0.29 vs 0.32 and \emph{more} false switches
+(12.4 vs 9.9 per minute); the difference is not significant (CI for F1: $[-0.08, 0.03]$). With few
+tracked points on a small face, the narrowing signal is noisy, so it adds false alarms about as often as
+it adds detections. Testing it and reporting that it failed is still a valid result.
+
+%=====================================================================
+\section{Making the comparison fair}\label{sec:fair}
+
+\begin{idea}
+\begin{itemize}
+\item \textbf{Same tuning for every method:} a grid search over its settings, maximising event F1.
+\item \textbf{4-fold cross-validation by clip:} split the 12 clips into 4 groups. Tune on 3 groups,
+test on the 4th, and rotate. Every clip is scored once by settings that never saw it. This stops a method
+from looking good just because it was tuned on the test clips.
+\item \textbf{Bootstrap 95\% confidence interval (CI):} resample the 12 clips with replacement many
+times and recompute the result each time. The middle 95\% of those results is the CI.
+\item \textbf{Paired comparison:} for two methods, take the per-clip \emph{difference} and bootstrap that.
+\textbf{If the CI contains 0, we cannot say which method is better.}
+\end{itemize}
+\end{idea}
+
+\begin{ex}[: reading the main comparison]
+FlowGated minus EMA + hysteresis, false switches per minute: $+4.66$, CI $[-1.08,\ 10.11]$.
+
+\textbf{Step 1:} the point estimate is positive, so on average FlowGated made 4.66 \emph{more} false
+switches per minute (worse).
+
+\textbf{Step 2:} the CI goes from $-1.08$ to $10.11$, so it includes 0.
+
+\textbf{Step 3: conclusion.} We cannot claim a difference in either direction. The same holds for miss
+rate (CI $[-0.19,\ 0.11]$) and latency (CI $[-0.25,\ 0.26]$\,s). FlowGated did \emph{not measurably}
+improve on plain smoothing.
+\end{ex}
+
+\begin{trap}
+``Not significant'' does not mean ``the two methods are equal''. It means 12 clips are not enough to tell
+them apart. Say ``no measurable improvement'', not ``it is proven useless''.
+\end{trap}
+
+%=====================================================================
+\section{The results}\label{sec:results}
+
+\begin{center}
+{\small
+\begin{tabular}{lrrrr}\toprule
+Method & FS/min $\downarrow$ & Miss rate $\downarrow$ & Event F1 $\uparrow$ & Median latency (s) $\downarrow$\\\midrule
+Raw argmax & 75.79 & \textbf{0.34} & 0.18 & \textbf{0.04}\\
+Demo (as deployed) & 7.79 & 0.82 & 0.21 & 0.30\\
+Demo logic (tuned) & 22.74 & 0.58 & 0.27 & 0.07\\
+EMA + hysteresis (baseline) & \textbf{6.84} & 0.75 & 0.28 & 0.17\\
+Flow only & 8.95 & 0.69 & 0.31 & 0.17\\
+\textbf{FlowReturn (motion only)} & 9.89 & 0.68 & \textbf{0.32} & \textbf{0.04}\\
+FlowReturn + yaw & 12.42 & 0.68 & 0.29 & 0.05\\
+FlowGated (proposal) & 11.47 & 0.72 & 0.26 & 0.16\\\bottomrule
+\end{tabular}}
+\end{center}
+
+\textbf{How to read it, row by row:}
+\begin{enumerate}
+\item \textbf{Raw argmax} catches the most events but makes 76 false switches a minute: useless as-is.
+\item \textbf{Demo as deployed} misses 82\% of events. We found the reason: a bug in its hold logic means
+once a label's confidence passes 0.95, no other label can ever take over, so the output freezes.
+\item \textbf{EMA + hysteresis} has the fewest false switches but misses 75\%.
+\item \textbf{FlowGated} is not better than EMA + hysteresis on any metric in a significant way.
+\item \textbf{Both motion-only methods have the best F1}, and FlowReturn is also the fastest of the
+smoothed methods (0.04\,s median latency).
+\end{enumerate}
+
+\begin{center}
+\includegraphics[width=0.62\linewidth]{tradeoff.pdf}
+\end{center}
+{\small Real trade-off curves: each point is one setting of a method's main knob. Lower-left is better
+(fewer false switches, less delay). The methods overlap; none clearly dominates.}
+
+%=====================================================================
+\section{Why it did not work: the three reasons}\label{sec:why}
+
+This is the most important section. Learn the three reasons and the number that backs each one.
+
+\subsection*{Reason 1: FlowGated can only speed up what the classifier already says}
+
+\begin{idea}
+The motion gate does not \emph{create} an away decision. It only tells the EMA to follow $p_t$ faster
+and lowers the bar to $\theta_{mid}$. If $p_t$ itself stays below the bar during a look-away, following
+it faster changes nothing. Analogy: a better accelerator does not help a car whose engine is too weak.
+\end{idea}
+
+\begin{ex}[: the gate opens but nothing happens]
+Gate open: $s_{fast}=0.5$, $\theta_{mid}=0.5$. Start at $q=0.38$ (the real average on-screen value).
+The person looks away and the classifier gives the real away average, $p=0.45$, every frame.
+
+\textbf{Step 1:} $q_1 = 0.5\cdot0.38+0.5\cdot0.45 = 0.415$.
+
+\textbf{Step 2:} $q_2 = 0.4325$, $q_3=0.441$, $q_4=0.446$, \dots, $q_8 = 0.4497$.
+
+\textbf{Step 3:} $q$ approaches 0.45 and never reaches 0.5. \textbf{No switch.} The gate opened
+correctly, but the look-away is still missed.
+
+\textbf{Step 4: compare with a good classifier} that gives $p=0.9$ when away:
+$q_1 = 0.5\cdot0.38+0.5\cdot0.9 = 0.64 > 0.5$. Switch after \emph{one} frame (about 0.04\,s). That is
+the speed-up FlowGated was designed for, and it needs a classifier that actually says ``away''.
+\end{ex}
+
+You can see this in the real timeline below: motion peaks (top) open the gate, but the classifier
+(middle) barely rises during the shaded away periods, so FlowGated stays on ``screen''.
+
+\begin{center}
+\includegraphics[width=0.95\linewidth]{timeline_s01_glasses_02.pdf}
+\end{center}
+{\small Real clip s01\_glasses\_02. Shaded = truly away (hand-labelled).}
+
+\subsection*{Reason 2: motion alone cannot separate every look-away from fidgeting}
+
+\begin{idea}
+A motion detector needs a threshold. Set it low and it catches small turns, but also nods, stretches and
+face-touches. Set it high and it ignores fidgeting, but also misses small turns. And eye-only glances move
+the head barely at all. The real numbers (thresholds in face widths):
+\end{idea}
+
+\begin{center}
+\begin{tikzpicture}
+\begin{axis}[width=12cm,height=5.5cm,xlabel={motion threshold (face widths)},
+  ylabel={share detected},ymin=0,ymax=1.05,axis y line*=left,xmin=0.02,xmax=0.17,
+  legend style={at={(0.5,1.03)},anchor=south,legend columns=4,font=\scriptsize},
+  xtick={0.03,0.05,0.08,0.12,0.16},xticklabel style={/pgf/number format/fixed}]
+\addplot[thick,sig,mark=*] coordinates {(0.03,0.77)(0.05,0.58)(0.08,0.38)(0.12,0.35)(0.16,0.19)};
+\addplot[thick,good,mark=square*] coordinates {(0.03,1.00)(0.05,0.92)(0.08,0.92)(0.12,0.85)(0.16,0.69)};
+\addplot[thick,mot,mark=triangle*] coordinates {(0.03,0.57)(0.05,0.57)(0.08,0.48)(0.12,0.35)(0.16,0.22)};
+\addlegendimage{thick,bad,dashed,mark=diamond*}
+\legend{head turns,phone,eyes only,false bursts/min (right)}
+\end{axis}
+\begin{axis}[width=12cm,height=5.5cm,ymin=0,ymax=20,axis y line*=right,axis x line=none,
+  xmin=0.02,xmax=0.17,ylabel={bursts/min while on screen}]
+\addplot[thick,bad,dashed,mark=diamond*] coordinates {(0.03,18.6)(0.05,13.9)(0.08,9.4)(0.12,5.3)(0.16,3.2)};
+\end{axis}
+\end{tikzpicture}
+\end{center}
+
+\begin{ex}[: choosing a threshold]
+\textbf{Step 1: low threshold 0.03.} Catches 77\% of head turns and every phone glance, but fires 18.6
+times a minute while the person is on-screen. Far too many false alarms.
+
+\textbf{Step 2: high threshold 0.12.} Only 5.3 false bursts a minute, but catches only 35\% of head
+turns and 35\% of eye glances.
+
+\textbf{Step 3: conclusion.} No threshold gives both. Phone glances (big head movement down) are easy.
+Small head turns and eye glances look like fidgeting or like nothing. The ``eyes detected'' numbers are
+mostly accidental small head movements that happen along with the glance.
+
+\textbf{Step 4: what would fix it:} a signal that looks at the \emph{eyes} (gaze estimation) or a
+classifier that actually works on this webcam.
+\end{ex}
+
+\subsection*{Reason 3: a small test set}
+
+\begin{idea}
+12 clips, one person (the author), one room, glasses in every clip, 130 events. With so little data the
+confidence intervals are wide (for example $[-1.08, 10.11]$ false switches per minute), so differences of
+a few false switches per minute cannot be told apart from chance.
+\end{idea}
+
+\begin{chk}
+Someone says: ``Optical flow does not work, so the project failed.'' What is wrong with that?
+
+\textbf{Answer:} the optical flow itself worked well: a face was found in 98\% of frames, tracking was
+valid in over 99\% of frames, about 4\,ms per frame. The motion-only detector was the best method we
+tested. What did not work was \emph{combining} it with a classifier that barely separates away from
+on-screen on this camera.
+\end{chk}
+
+%=====================================================================
+\section{What did work}
+
+\begin{itemize}
+\item \textbf{Tracking is fast and reliable:} about 4\,ms per frame on a laptop CPU, valid in over 99\%
+of frames.
+\item \textbf{Motion alone is the best signal we had:} FlowReturn has the best F1 (0.32) and the lowest
+latency among smoothed methods (0.04\,s), without using the classifier at all.
+\item \textbf{FlowReturn is significantly faster than Flow only} (by 0.14\,s median).
+\item \textbf{We found a real bug} in the deployed demo: its hold logic can freeze on one label forever
+(misses 82\% of events).
+\item \textbf{A careful, honest evaluation:} 130 hand-placed events, cross-validation, paired bootstrap.
+\item \textbf{We found the bottleneck:} the classifier (AUC 0.63), not the smoothing.
+\end{itemize}
+
+\begin{say}
+``I tested whether head motion from Lucas--Kanade optical flow can make a frozen attention classifier
+both stable and fast. The fusion did not measurably beat plain smoothing, and I can show why: on my webcam
+the classifier barely separates looking away from looking at the screen, AUC 0.63, so there is nothing
+for the motion gate to speed up. Optical flow on its own was the strongest signal: my motion-only
+detector had the best event F1. The next steps are a classifier trained on webcam data and a gaze
+estimator for eye-only glances.''
+\end{say}
+
+\subsection*{Likely questions and good answers}
+\begin{description}[leftmargin=0pt,style=nextline]
+\item[Why not just retrain the classifier?] That was out of scope on purpose: the question was what optical
+flow adds to a \emph{fixed} model. If I retrained it, I could not tell which part caused any improvement.
+\item[Why Lucas--Kanade and not a deep flow network like RAFT?] We only need the motion of a few dozen face
+points in real time on a CPU. Sparse LK does that in about 4\,ms per frame; dense deep flow is much slower and
+gives far more than we need.
+\item[How do you know your labels are right?] Every event was placed by hand on the exact frame in an
+annotation tool, and the labels were never derived from the flow signal, so the test is not biased toward motion.
+\item[Is the result just bad tuning?] No. Every method got the same grid search and was tested on clips it
+never saw. The worked example in Reason 1 shows that no setting can switch when $p(\text{away})$ stays near 0.45.
+\item[Would it work for other people?] We do not know; all clips are one person. That is a stated limitation.
+\end{description}
+
+%=====================================================================
+\section{Summary table of the methods}
+
+{\small
+\begin{tabular}{p{3.0cm}p{2.1cm}p{5.0cm}p{4.0cm}}\toprule
+Method & Uses & Rule & Result\\\midrule
+Raw argmax & classifier & away when $p>0.5$ & flickers: 76 FS/min\\
+Demo as deployed & classifier & the app's original logic & freezes (bug), misses 82\%\\
+EMA + hysteresis & classifier & average, then two thresholds & fewest FS, misses 75\%\\
+FlowGated & classifier + motion & EMA whose settings follow the motion gate & no significant gain over EMA\\
+Flow only & motion & drift from a still home pose & F1 0.31\\
+FlowReturn & motion & burst away, return by half the peak & best F1 0.32, latency 0.04\,s\\
+FlowReturn + yaw & motion + rotation & FlowReturn + face-narrowing & F1 0.29, more FS (n.s.)\\\bottomrule
+\end{tabular}}
+
+\section*{Traps checklist}
+\begin{itemize}
+\item Never judge a method on false switches alone, or on misses alone. Use F1, or both together.
+\item Frame accuracy is misleading when 74\% of frames are on-screen.
+\item A late detection ($>1$\,s) counts as a miss \emph{and} a false switch.
+\item AUC 0.5 is a coin flip, not zero. 0.63 is ``slightly better than a coin''.
+\item Optical flow sees the head, not the eyes.
+\item CI contains 0 $\Rightarrow$ ``no measurable difference'', not ``proven equal''.
+\item The gate changes \emph{how fast} we follow the classifier, not \emph{what} the classifier says.
+\item The FlowReturn \emph{design} was chosen after seeing all clips; its \emph{settings} were still
+cross-validated. Mention this honestly if asked.
+\end{itemize}
+
+%=====================================================================
+\newpage
+\section*{Practice problems}
+
+\begin{enumerate}[leftmargin=1.5em,itemsep=8pt]
+\item \textbf{(EMA + hysteresis)} With $s=0.6$, $\theta_{hi}=0.6$, $\theta_{lo}=0.4$, $q_0=p_0$, run the
+smoothing on $p = (0.2, 0.9, 0.2, 0.6, 0.8, 0.9, 0.7, 0.3, 0.2, 0.1)$. At which frames does the state
+switch? Which raw switches does it remove?
+
+\item \textbf{(Scoring)} A 1-minute clip. Truth: away at 5.0, 20.0, 40.0 and back at 8.0, 23.0, 44.0.
+Prediction: away at 5.4, 12.0, 20.3, 42.0 and back at 8.2, 13.0, 23.5. Tolerance $\pm1$\,s. Find TP, false
+switches per minute, miss rate, median latency and event F1.
+
+\item \textbf{(AUC)} Away frames: $p = 0.7, 0.5, 0.4$. On-screen frames: $p = 0.6, 0.4, 0.3, 0.1$.
+Compute the AUC by pair counting.
+
+\item \textbf{(Lucas--Kanade)} Three pixels with $(I_x,I_y) = (2,0),(0,1),(1,1)$ and $I_t=-4,-1,-3$.
+Solve for $(u,v)$.
+
+\item \textbf{(Median and normalisation)} Five points moved by
+\[u=-6,\ -5.5,\ -6.5,\ -6.2,\ 15,\qquad v=1,\ 0.5,\ 0.8,\ 0.6,\ -9 \text{ pixels.}\] The face is 200 pixels wide. Compute the mean and median displacement and
+$m_t$ from the median.
+
+\item \textbf{(Rotation)} Affine matrix columns have lengths 0.8 (horizontal) and 1.0 (vertical). Compute
+$\sigma_t$. Is the head turning away or back? What if the lengths were 1.1 and 1.0?
+
+\item \textbf{(Why the gate cannot help)} Gate open, $s_{fast}=0.5$, $\theta_{mid}=0.5$, start $q=0.38$.
+A different classifier gives $p=0.6$ every frame while away. After how many frames does FlowGated switch?
+What value does $q$ approach?
+
+\item \textbf{(Reading a CI)} FlowReturn minus Flow only, median latency: $-0.145$\,s, CI $[-0.28, -0.02]$.
+FlowReturn + yaw minus FlowReturn, F1: $-0.027$, CI $[-0.08, 0.03]$. Which difference is significant?
+
+\item \textbf{(Explain)} In two sentences, explain to a classmate why the motion-only detector beat the
+method that uses both motion and the classifier.
+\end{enumerate}
+
+%=====================================================================
+\newpage
+\section*{Answers}
+
+\textbf{1.} Compute $q_t = 0.6\,q_{t-1}+0.4\,p_t$ one frame at a time.
+\begin{center}
+{\small\begin{tabular}{cccccc}\toprule
+$t$ & $p_t$ & $q_t$ & raw ($p>0.5$) & state & why\\\midrule
+0 & 0.2 & 0.200 & screen & screen & \\
+1 & 0.9 & $0.6(0.2)+0.4(0.9)=0.480$ & away & screen & $0.48<0.6$\\
+2 & 0.2 & 0.368 & screen & screen & \\
+3 & 0.6 & 0.461 & away & screen & $0.461<0.6$\\
+4 & 0.8 & 0.597 & away & screen & $0.597<0.6$ (just)\\
+5 & 0.9 & 0.718 & away & \textbf{away} & $0.718>0.6$\\
+6 & 0.7 & 0.711 & away & away & \\
+7 & 0.3 & 0.546 & screen & away & not below 0.4\\
+8 & 0.2 & 0.408 & screen & away & 0.408 is not below 0.4\\
+9 & 0.1 & 0.285 & screen & \textbf{screen} & $0.285<0.4$\\\bottomrule
+\end{tabular}}
+\end{center}
+Step 1: the raw answer switches at 1 (away), 2 (back), 3 (away), 7 (back): four switches.
+Step 2: the smoothed answer switches only at 5 (away) and 9 (back).
+Step 3: it removed the single-frame spike at 1--2, but it is 2 frames late going away (5 instead of 3)
+and 2 frames late coming back (9 instead of 7).
+
+\textbf{2.} Step 1, away events: 5.4 matches 5.0 (0.4\,s); 20.3 matches 20.0 (0.3\,s); 12.0 has no true
+event within 1\,s, so it is a false switch; 42.0 is 2\,s from 40.0, so it is a false switch and 40.0 is
+a miss. Step 2, back events: 8.2 matches 8.0 (0.2\,s); 23.5 matches 23.0 (0.5\,s); 13.0 is a false
+switch; 44.0 is a miss. Step 3: TP $=4$, FP $=3$, FN $=2$. False switches per minute $=3/1=3$. Miss rate
+$=2/6\approx0.33$. Latencies 0.2, 0.3, 0.4, 0.5, so the median is $(0.3+0.4)/2=0.35$\,s.
+$F1 = 2\cdot4/(2\cdot4+3+2) = 8/13\approx0.62$.
+
+\textbf{3.} Step 1: there are $3\times4=12$ pairs. Step 2: away 0.7 beats 0.6, 0.4, 0.3, 0.1: 4 points.
+Away 0.5 loses to 0.6 and beats the other three: 3 points. Away 0.4 loses to 0.6, ties 0.4 ($\tfrac12$),
+beats 0.3 and 0.1: 2.5 points. Step 3: total $9.5$, AUC $=9.5/12\approx0.79$.
+
+\textbf{4.} Step 1: $\sum I_x^2=4+0+1=5$, $\sum I_xI_y=0+0+1=1$, $\sum I_y^2=0+1+1=2$, so
+$A^\top A=\begin{bmatrix}5&1\\1&2\end{bmatrix}$.
+Step 2: $-\sum I_xI_t=-(2(-4)+0+1(-3))=11$; $-\sum I_yI_t=-(0+(-1)+(-3))=4$.
+Step 3: $5u+v=11$ and $u+2v=4$. From the second, $u=4-2v$; substitute: $5(4-2v)+v=11$, so $20-9v=11$, $v=1$
+and $u=2$. The window moved 2 pixels right and 1 pixel down.
+
+\textbf{5.} Step 1: mean $u=-1.84$, mean $v=-1.22$; the bad point (15, $-9$) pulls the mean far off.
+Step 2: median $u=-6.0$, median $v=0.6$. Step 3:
+$m_t=\sqrt{6.0^2+0.6^2}/200 = 6.03/200\approx0.030$ face widths: the head moved left by 3\% of a face width.
+
+\textbf{6.} Step 1: $\sigma_t=\log(0.8/1.0)=\log0.8\approx-0.223$. Negative: the face got narrower, so the
+head is turning away. Step 2: $\log(1.1/1.0)\approx+0.095$. Positive: the face got wider, so the head is
+turning back toward the camera.
+
+\textbf{7.} Step 1: $q_1=0.5(0.38)+0.5(0.6)=0.49$, below 0.5. Step 2: $q_2=0.5(0.49)+0.5(0.6)=0.545>0.5$,
+so it switches at frame 2 (about 0.09\,s at 23\,fps). Step 3: $q$ approaches 0.6. With a classifier that
+gives at least a bit above $\theta_{mid}$ when away, the gate does help; ours gives 0.45 on average, which
+is why it did not.
+
+\textbf{8.} Step 1: the latency CI $[-0.28,-0.02]$ does not contain 0, so FlowReturn is significantly
+faster than Flow only. Step 2: the F1 CI $[-0.08,0.03]$ contains 0, so adding yaw made no measurable
+difference.
+
+\textbf{9.} Example answer: ``FlowGated can only speed up a switch the classifier already supports, and on
+this webcam the classifier gives nearly the same $p(\text{away})$ whether you look away or not (AUC 0.63).
+The motion-only detector does not depend on that weak signal, so it catches the look-aways that move the
+head, especially phone glances.''
+
+\end{document}
