@@ -331,6 +331,36 @@ class FlowReturn(Policy):
         return self._state
 
 
+@dataclass
+class EmaOrFlow(Policy):
+    """Late fusion (follow-up with the fine-tuned classifier): EMA + hysteresis on p(away) and the
+    motion-only FlowReturn detector run side by side; the output is away if EITHER says away. Motion can
+    then catch look-aways the classifier misses (e.g. phone glances), at the cost of motion false alarms."""
+    s: float = 0.8
+    hi: float = 0.7
+    lo: float = 0.4
+    away_index: int = 0
+    win: int = 10
+    tau_on: float = 0.12
+    ret_frac: float = 0.5
+    min_away: int = 10
+    lost_frames: int = 6
+    back_frames: int = 6
+    name = "EmaOrFlow"
+
+    def reset(self):
+        self._ema = EmaSchmitt(s=self.s, hi=self.hi, lo=self.lo, away_index=self.away_index)
+        self._flow = FlowReturn(win=self.win, tau_on=self.tau_on, ret_frac=self.ret_frac, min_away=self.min_away,
+                                lost_frames=self.lost_frames, back_frames=self.back_frames)
+        self._ema.reset()
+        self._flow.reset()
+
+    def step(self, p, f):
+        a = self._ema.step(p, f)
+        b = self._flow.step(p, f)
+        return AWAY if (a == AWAY or b == AWAY) else SCREEN
+
+
 METHODS = {
     "RawArgmax": RawArgmax,
     "DemoBaseline": DemoBaseline,
@@ -338,6 +368,7 @@ METHODS = {
     "FlowOnly": FlowOnly,
     "FlowReturn": FlowReturn,
     "FlowGated": FlowGated,
+    "EmaOrFlow": EmaOrFlow,
 }
 
 

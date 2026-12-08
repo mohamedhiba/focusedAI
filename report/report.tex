@@ -400,6 +400,7 @@ Raw argmax (fine-tuned) & 81.90 & 0.12 & 0.22 & 0.04\\
 EMA + hysteresis (fine-tuned) & 4.95 & 0.36 & 0.64 & 0.29\\
 FlowGated, original grid (fine-tuned) & 8.95 & 0.43 & 0.51 & 0.27\\
 FlowGated, wider grid (fine-tuned) & 5.16 & 0.35 & 0.64 & 0.29\\
+EMA OR FlowReturn (fine-tuned) & 4.00 & 0.37 & 0.66 & 0.30\\
 \midrule
 EMA + hysteresis (frozen, Table~\ref{tab:main}) & 6.84 & 0.75 & 0.28 & 0.17\\
 FlowReturn (motion only, no classifier) & 9.89 & 0.68 & 0.32 & 0.04\\
@@ -422,7 +423,12 @@ $[1.41, 6.40]$): motion bursts from fidgeting opened the gate and let classifier
 wider grid that includes EMA-like settings, the tuned gate opens rarely and FlowGated becomes
 practically identical to EMA + hysteresis (F1 $+0.007$, $[-0.034, 0.058]$; latency $+0.005$\,s,
 $[-0.027, 0.048]$). Once the classifier works, the best use of the motion gate found by tuning is
-to stay mostly closed.
+to stay mostly closed. We also tried the simplest late fusion, \emph{EMA OR FlowReturn}: away whenever
+either the smoothed classifier or the motion-only detector says away, so that motion can add look-aways
+the classifier misses (it still misses 41\% of phone glances, which motion catches well). Tuning chose
+the highest motion threshold in the grid (0.25 face widths) in every fold, and the gain over EMA +
+hysteresis was not significant (event F1 $+0.017$, $[-0.015, 0.062]$; false switches $-0.94$ per
+minute, $[-2.59, 0.39]$).
 
 \paragraph{Caveats.} All clips are from one subject, so this shows adaptation to one person and camera,
 not generalisation. The policy parameters for a test clip were tuned on clips whose probabilities

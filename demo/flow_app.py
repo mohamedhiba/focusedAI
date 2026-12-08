@@ -1,7 +1,8 @@
 # demo/flow_app.py — browser demo of the optical-flow look-away detector (Gradio, runs on HF Spaces).
 #
-# Streams the webcam, tracks facial feature points with pyramidal Lucas–Kanade, and shows three
-# decisions side by side: the raw frozen classifier, EMA + hysteresis, and FlowGated.
+# Streams the webcam, tracks facial feature points with pyramidal Lucas–Kanade, and shows four
+# decisions side by side: the raw classifier, EMA + hysteresis, FlowGated and FlowReturn (motion only).
+# The classifier can be the original frozen model or the one fine-tuned on the author's webcam clips.
 #   python demo/flow_app.py               # local
 import os
 import sys
@@ -16,10 +17,15 @@ from focusedai.flow import FaceFlowTracker, FlowConfig  # noqa: E402
 from focusedai.frame_model import FrameClassifier  # noqa: E402
 from focusedai.policies import AWAY, EmaSchmitt, FlowGated, FlowReturn, RawArgmax  # noqa: E402
 
-# Parameters tuned on the 12 annotated clips (results/best_params.json, all-clip optimum).
+# Parameters tuned on the 12 annotated clips (all-clip optimum): results/best_params.json for the
+# frozen classifier, results_ft_wide/best_params.json for the fine-tuned one.
 EMA_PARAMS = dict(s=0.5, hi=0.5, lo=0.4)
 FLOWGATED_PARAMS = dict(s_slow=0.9, s_fast=0.5, hi=0.7, lo=0.3, mid_fast=0.5, tau_m=0.015, hold=8,
                         use_lost=True, use_disp=True, tau_disp=0.2)
+EMA_PARAMS_FT = dict(s=0.8, hi=0.7, lo=0.4)
+FLOWGATED_PARAMS_FT = dict(s_slow=0.8, s_fast=0.6, hi=0.7, lo=0.4, mid_fast=0.5, tau_m=0.04, hold=4,
+                           use_lost=False, use_disp=False, tau_disp=0.2)
+FROZEN, FINETUNED = "Original (frozen)", "Fine-tuned on the author's webcam"
 FLOWRETURN_PARAMS = {'win': 10, 'tau_on': 0.12, 'ret_frac': 0.5, 'min_away': 10, 'lost_frames': 6, 'back_frames': 6}
 
 
@@ -34,15 +40,31 @@ def find_ckpt():
 
 CLF = FrameClassifier(find_ckpt(), device="cpu")
 AI = CLF.away_index
+FT_PATH = os.getenv("FT_CKPT_PATH", "weights/finetuned_webcam.pt")
+# fine-tuned model: trained with plain softmax (no demo bias/temperature) on away vs on-screen only
+CLF_FT = FrameClassifier(FT_PATH, device="cpu", temp=1.0, bias={}) if os.path.exists(FT_PATH) else None
+FI = CLF.labels.index("focused")
+
+
+def classify(rgb, mode):
+    if mode == FINETUNED and CLF_FT is not None:
+        p = CLF_FT(rgb)
+        pa = p[AI] / max(p[AI] + p[FI], 1e-9)  # the model was trained on these two classes only
+        q = np.zeros_like(p)
+        q[AI], q[FI] = pa, 1.0 - pa
+        return q
+    return CLF(rgb)
 
 
 class Session:
-    def __init__(self):
+    def __init__(self, mode=FROZEN):
+        self.mode = mode
+        ft = mode == FINETUNED
         self.tracker = FaceFlowTracker(FlowConfig())
         self.pols = {
             "Raw classifier": RawArgmax(labels=CLF.labels),
-            "EMA + hysteresis": EmaSchmitt(away_index=AI, **EMA_PARAMS),
-            "FlowGated": FlowGated(away_index=AI, **FLOWGATED_PARAMS),
+            "EMA + hysteresis": EmaSchmitt(away_index=AI, **(EMA_PARAMS_FT if ft else EMA_PARAMS)),
+            "FlowGated": FlowGated(away_index=AI, **(FLOWGATED_PARAMS_FT if ft else FLOWGATED_PARAMS)),
             "FlowReturn (motion only)": FlowReturn(**FLOWRETURN_PARAMS),
         }
         for p in self.pols.values():
@@ -52,18 +74,18 @@ class Session:
         self.fps = 0.0
 
 
-def process(rgb, sess):
+def process(rgb, mode, sess):
     if rgb is None:
         return None, "", sess
-    if sess is None:
-        sess = Session()
+    if sess is None or sess.mode != mode:
+        sess = Session(mode)
     rgb = np.ascontiguousarray(rgb)
     h0, w0 = rgb.shape[:2]
     if w0 > 640:
         rgb = cv2.resize(rgb, (640, int(h0 * 640 / w0)))
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     f = sess.tracker.update(gray)
-    p = CLF(rgb)
+    p = classify(rgb, mode)
     dec = {k: pol.step(p, f) for k, pol in sess.pols.items()}
     fg = sess.pols["FlowGated"]
 
@@ -117,6 +139,9 @@ motion only (a quick head movement = away, moving back the way you came = back).
 Try: turn your head left/right, look down at a phone, glance with only your eyes, nod.
 In the evaluation (12 hand-annotated clips) FlowGated was **not** significantly better than plain
 smoothing: the frozen classifier barely separates away from on-screen frames on a new webcam (AUC 0.63).
+Choose **Fine-tuned** to use the classifier adapted to the author's webcam clips (held-out AUC 0.93,
+plain smoothing event F1 0.28 → 0.64). It was trained on one person, so it works best for that person
+and setting.
 The demo runs on a free CPU over the network, so the frame rate is lower than the 23 FPS the
 parameters were tuned at, which also changes the motion scale.
 [Code and report](https://github.com/mohamedhiba/focusedAI)
@@ -127,6 +152,8 @@ def build():
     with gr.Blocks(title="focusedAI optical-flow demo") as demo:
         gr.Markdown(DESC)
         sess = gr.State(None)
+        mode = gr.Radio([FINETUNED, FROZEN] if CLF_FT is not None else [FROZEN],
+                        value=FINETUNED if CLF_FT is not None else FROZEN, label="Classifier")
         with gr.Row():
             cam_kwargs = dict(sources=["webcam"], streaming=True, type="numpy", label="Webcam")
             if hasattr(gr, "WebcamOptions"):
@@ -137,7 +164,7 @@ def build():
             with gr.Column():
                 vis = gr.Image(label="Tracking", type="numpy")
                 out = gr.HTML()
-        cam.stream(process, inputs=[cam, sess], outputs=[vis, out, sess], stream_every=0.1,
+        cam.stream(process, inputs=[cam, mode, sess], outputs=[vis, out, sess], stream_every=0.1,
                    concurrency_limit=4)
     return demo
 

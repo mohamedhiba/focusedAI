@@ -49,9 +49,34 @@ pres.defineSlideMaster({
   ],
 });
 
+const RUBRIC = ["Problem statement", "Related work", "Proposed approach", "Results and analysis", "Conclusions"];
+function progress(s, section) {
+  // footer: the five rubric sections, the current one highlighted (tells the audience where we are)
+  RUBRIC.forEach((r, i) => {
+    const cur = r === section;
+    s.addText((i + 1) + "  " + r, { isTextBox: true, x: M + i * 2.2, y: 6.95, w: 2.15, h: 0.32, fontSize: 11, margin: 0,
+      bold: cur, color: cur ? C.accent1 : C.accent5, valign: "middle", objectName: "progress-" + i });
+  });
+}
+const SCRIPT = {
+ "TITLE": "[0:00 to 0:10] Hi, I'm Mohamed. My project asks whether optical flow can make a webcam look-away detector both faster and more reliable.",
+ "The story of this project in five steps": "[0:10 to 0:45] Here is the whole talk in five steps. A detector that judges each webcam frame on its own flickers, and smoothing it makes it late. My idea was to let head motion, measured with Lucas-Kanade optical flow, decide how fast to react. In experiment one, with the original classifier, that fusion did not beat plain smoothing. When I looked into why, the classifier turned out to be close to a coin flip on my webcam. So in experiment two I fine-tuned it: the score doubled, but motion gating still added nothing. The footer shows which part of the report each slide covers.",
+ "Why: attention alerts must be timely and trustworthy": "[0:45 to 1:15] Why this matters. focusedAI is a study tool that flags when you stop paying attention. Deciding frame by frame gives 76 false alarms per minute. The deployed smoothing fixes that, but then misses 82 percent of real look-aways. A tool that nags for nothing gets switched off, and one that reacts late is useless. So the real problem is timing: when do you look away, and when do you come back?",
+ "What: decide on screen or away, frame by frame": "[1:15 to 1:50] Formally: every frame, the method says on screen or away, and I compare its switches with transitions I labelled by hand. I judge three numbers: false switches per minute, missed transitions within one second, and latency. My hypothesis: real look-aways come with head motion, and flicker does not. So I measure head motion with optical flow and use it to decide how fast the decision may change, while keeping the classifier frozen.",
+ "Related work: what has been done": "[1:50 to 2:25] Related work. Engagement recognition from faces gives one label per image or clip, not the moment attention changes. Gaze and head-pose estimators answer where you look, but need trained models. Optical flow is classic, and sparse Lucas-Kanade is cheap enough to run next to a classifier on a laptop. Two-stream networks showed that motion adds information beyond single frames. I use a much simpler, rule-based fusion, and event-based metrics.",
+ "Measuring head motion with Lucas–Kanade optical flow": "[2:25 to 3:05] How I measure head motion. A Haar cascade finds the face. Inside it I pick Shi-Tomasi corners, points that are easy to track. Lucas-Kanade assumes each point keeps its brightness and solves for its motion by least squares, with an image pyramid for large moves. A forward-backward check drops bad tracks. The median motion divided by the face width gives one number per frame that does not depend on the distance to the camera. I also record whether the face disappeared. All of this takes about four milliseconds per frame.",
+ "Three ways to decide": "[3:05 to 3:45] Three ways to decide. The baseline averages the classifier's probability over time and switches with two thresholds. My proposed fusion, FlowGated, is the same filter, but it reacts fast while the head moves and smooths hard while it is still. FlowReturn ignores the classifier: a quick head movement means away, and moving back the way you came means back. Every method gets the same grid search.",
+ "Experiment 1: the fusion does not beat smoothing": "[3:45 to 4:30] Experiment one: twelve webcam clips, nine and a half minutes, 130 transitions I placed by hand, with four-fold cross-validation, so every clip is scored by settings that never saw it. The raw classifier flickers 76 times a minute. The baseline misses 75 percent. FlowGated is not significantly better than the baseline on any metric. Motion alone, FlowReturn, has the best F1 and reacts fastest, although against the baseline that difference is not significant either. Adding head rotation did not help.",
+ "Why? A near-chance classifier and small head turns": "[4:30 to 5:10] Why didn't the fusion work? Look at the middle panel: during the shaded look-aways, the classifier's probability barely moves. Its AUC on my webcam is 0.63, close to a coin flip. The gate opens when the head moves, but there is no evidence to let through. And motion alone has limits too: a threshold that catches 77 percent of head turns also fires 19 times a minute while I am just working, and eye-only glances barely move the head.",
+ "Experiment 2: a better classifier doubles the score": "[5:10 to 5:55] So I tested that explanation. I fine-tuned the classifier on my own clips with the same folds, so each clip is scored by a model that never saw it. That took about twenty seconds per fold on a GPU. AUC went from 0.63 to 0.93, and plain smoothing more than doubled its score, from 0.28 to 0.64. So the classifier was the bottleneck. But motion still did not help: once tuned, the gate stays mostly closed, and even the simplest OR-fusion gave no significant gain. One caveat: this is one person.",
+ "Conclusions and discussion": "[5:55 to 6:45] To conclude. Optical flow works: it tracks the face in almost every frame at four milliseconds, and with the weak classifier, motion alone was the best signal. But gating the classifier with motion did not beat plain smoothing, with either classifier. The real bottleneck was the classifier itself. Next steps: train on many people and test on new ones, track the iris for eye-only glances, and try a learned fusion instead of hand-made rules.",
+ "THANKS": "[6:45 to 7:00] Thank you. The demo is online, and you can switch between the original and the fine-tuned classifier. I'm happy to take questions."
+};
 function slide(title, section, notes) {
+  if (SCRIPT[title]) notes = SCRIPT[title];
   const s = pres.addSlide({ masterName: "CONTENT", sectionTitle: section });
   s.addText(title, { placeholder: "title" });
+  if (RUBRIC.includes(section)) progress(s, section);
   if (notes) s.addNotes(notes);
   return s;
 }
@@ -81,8 +106,39 @@ pres.addSection({ title: "Introduction" });
     altText: "Webcam frame with the detected face box and the tracked facial feature points" });
   txt(s, "Facial feature points tracked with Lucas–Kanade optical flow", { x: 7.9, y: 6.2, w: 4.8, h: 0.4,
     fontSize: 12, color: C.accent5 });
-  s.addNotes("Hi, I'm Mohamed. My project asks whether classical optical flow can make a webcam attention " +
-    "detector react to look-aways faster and with fewer false alarms, without retraining its neural network.");
+  s.addNotes(SCRIPT.TITLE);
+}
+
+// ---------------------------------------------------------------- 1b the story
+{
+  const s = slide("The story of this project in five steps", "Introduction",
+    "Here is the whole talk in one slide. A webcam attention detector flickers, and smoothing makes it late. " +
+    "My idea was to let head motion, measured with optical flow, decide how fast the detector reacts. " +
+    "Experiment one, with the original frozen classifier: the fusion did not beat plain smoothing, and motion alone " +
+    "was the best signal. So I investigated why, and found the classifier is close to a coin flip on my webcam. " +
+    "Experiment two: I fine-tuned it on my clips, and the score doubled, but motion gating still added nothing. " +
+    "The footer on every slide shows which of the five report sections we are in.");
+  const steps = [
+    ["Problem", "A per-frame detector flickers; smoothing makes it late", C.text2],
+    ["Idea", "Let head motion (optical flow) decide how fast to react", C.accent1],
+    ["Experiment 1", "Frozen classifier: the fusion does not beat smoothing; motion alone is best", C.accent2],
+    ["Why?", "The classifier is near chance on my webcam (AUC 0.63)", C.accent4],
+    ["Experiment 2", "Fine-tune it: score doubles (F1 0.28 → 0.64), but the motion gate still adds nothing", C.accent3],
+  ];
+  const cw = (W - 2 * M - 4 * 0.25) / 5;
+  steps.forEach(([head, body, col], i) => {
+    const x = M + i * (cw + 0.25);
+    card(s, x, 1.7, cw, 3.6, "story-" + i);
+    txt(s, String(i + 1), { x: x + 0.25, y: 1.9, w: 1.0, h: 0.8, fontSize: 40, bold: true, color: col });
+    txt(s, head, { x: x + 0.25, y: 2.75, w: cw - 0.5, h: 0.5, fontSize: 19, bold: true, color: col });
+    txt(s, body, { x: x + 0.25, y: 3.3, w: cw - 0.5, h: 1.9, fontSize: 15 });
+    if (i < 4) s.addShape(pres.shapes.LINE, { x: x + cw + 0.02, y: 3.5, w: 0.21, h: 0,
+      line: { color: C.accent5, width: 1.5, endArrowType: "triangle" } });
+  });
+  card(s, M, 5.6, W - 2 * M, 0.95, "story-answer");
+  txt(s, [{ text: "Answer: ", options: { bold: true, color: C.text2 } },
+    { text: "optical flow is a cheap, reliable motion signal, but the real bottleneck was the classifier, and once it works, simple smoothing is enough." }],
+  { x: M + 0.3, y: 5.6, w: W - 2 * M - 0.6, h: 0.95, valign: "middle", fontSize: 17 });
 }
 
 // ---------------------------------------------------------------- 2 why
@@ -175,35 +231,7 @@ pres.addSection({ title: "Related work" });
   });
 }
 
-// ---------------------------------------------------------------- 5 pipeline
 pres.addSection({ title: "Proposed approach" });
-{
-  const s = slide("Approach: add a motion branch, keep the classifier frozen", "Proposed approach",
-    "The pipeline. Each webcam frame goes two ways. The existing frozen classifier gives the probability of " +
-    "looking away. The new branch finds the face, tracks corner points on it with pyramidal Lucas-Kanade, and " +
-    "summarises head motion. A decision policy combines them. Only the policy differs between the methods I " +
-    "compare, so any difference comes from how motion is used.");
-  const box = (x, y, w, h, t, fill, name, col) => {
-    s.addShape(pres.shapes.ROUNDED_RECTANGLE, { x, y, w, h, rectRadius: 0.08, fill: { color: fill },
-      line: { color: fill }, objectName: name });
-    txt(s, t, { x: x + 0.15, y, w: w - 0.3, h, fontSize: 16, align: "center", valign: "middle", color: col || C.text1 });
-  };
-  const arrow = (x, y, w, h) => s.addShape(pres.shapes.LINE, { x, y, w, h, line: { color: C.accent5, width: 1.75,
-    endArrowType: "triangle" } });
-  box(M, 3.05, 1.9, 1.2, "Webcam frame", C.background2, "pipe-frame");
-  box(3.1, 1.75, 3.5, 1.3, [{ text: "Frozen MobileNetV3-Small", options: { bold: true, breakLine: true } },
-    { text: "p(away) per frame" }], C.background2, "pipe-clf");
-  box(3.1, 4.25, 3.5, 1.5, [{ text: "Face tracker + Lucas–Kanade", options: { bold: true, breakLine: true } },
-    { text: "head motion, face lost, rotation" }], HEX.accent1, "pipe-flow", C.background1);
-  box(7.4, 3.05, 2.6, 1.2, [{ text: "Decision policy", options: { bold: true, breakLine: true } },
-    { text: "7 compared" }], C.text2, "pipe-policy", C.background1);
-  box(10.8, 3.05, 1.9, 1.2, "On screen / away", C.background2, "pipe-out");
-  arrow(2.5, 3.4, 0.6, -0.95); arrow(2.5, 3.9, 0.6, 1.0);
-  arrow(6.6, 2.4, 0.8, 0.95); arrow(6.6, 5.0, 0.8, -1.05); arrow(10.0, 3.65, 0.8, 0);
-  txt(s, "New in this project: the orange branch and the motion-based policies. The classifier is never retrained.",
-    { x: M, y: 6.25, w: W - 2 * M, h: 0.5, fontSize: 16, color: C.accent5 });
-}
-
 // ---------------------------------------------------------------- 6 flow features
 {
   const s = slide("Measuring head motion with Lucas–Kanade optical flow", "Proposed approach",
@@ -265,35 +293,10 @@ pres.addSection({ title: "Proposed approach" });
     { x: M, y: 6.15, w: W - 2 * M, h: 0.5, fontSize: 14, color: C.accent5 });
 }
 
-// ---------------------------------------------------------------- 8 setup
 pres.addSection({ title: "Results and analysis" });
-{
-  const s = slide("Experiment: 12 webcam clips, every transition labelled by hand", "Results and analysis",
-    "Data. I recorded twelve clips with a voice that told me when to look away: head turns, looking at my " +
-    "phone, eye-only glances, plus distractors like nodding or touching my face while still looking at the " +
-    "screen. Two clips have no cues at all. I then placed all 130 transitions on their exact frame by hand, " +
-    "because the cue times are about 1.7 seconds early. Everything is tuned with 4-fold cross-validation, so " +
-    "each clip is scored by settings that never saw it.");
-  const stats = [["12", "clips (10 cued, 2 natural)"], ["9.5", "minutes of webcam video"],
-    ["130", "transitions placed by hand"], ["4-fold", "cross-validation by clip"]];
-  const sw = (W - 2 * M - 0.9) / 4;
-  stats.forEach(([big, small], i) => {
-    const x = M + i * (sw + 0.3);
-    card(s, x, 1.65, sw, 1.9, "setup-stat-" + i);
-    txt(s, big, { x: x + 0.25, y: 1.8, w: sw - 0.5, h: 0.9, fontSize: 44, bold: true, color: C.accent1 });
-    txt(s, small, { x: x + 0.25, y: 2.75, w: sw - 0.5, h: 0.7, fontSize: 15 });
-  });
-  txt(s, bullets([
-    "A spoken cue tells the subject when to look away: head turns, phone, eye-only glances",
-    "Distractors that are not look-aways: nodding, leaning back, touching the face, stretching",
-    "Labels never derived from the flow signal; detections count if within ±1 s of the labelled frame",
-    "Every method gets the same grid search for event F1; 95% bootstrap confidence intervals over clips",
-  ]), { x: M, y: 3.95, w: W - 2 * M, h: 2.6, fontSize: 17 });
-}
-
 // ---------------------------------------------------------------- 9 results table
 {
-  const s = slide("Results: motion alone does best; fusion does not beat smoothing", "Results and analysis",
+  const s = slide("Experiment 1: the fusion does not beat smoothing", "Results and analysis",
     "Held-out results. The raw classifier switches 76 times a minute. The deployed demo misses 82 percent. " +
     "EMA with hysteresis is the baseline. FlowGated, the fusion, is not significantly better than the baseline " +
     "on any metric. The two motion-only methods have the best event F1, and FlowReturn reacts in 0.04 seconds, " +
@@ -316,41 +319,23 @@ pres.addSection({ title: "Results and analysis" });
   s.addTable([head, ...body], { x: M, y: 1.6, w: 8.1, colW: [2.35, 1.15, 1.5, 0.95, 1.0, 1.15], fontSize: 14,
     rowH: 0.48, border: { type: "solid", pt: 0.75, color: "DDDDDD" }, margin: [0, 0.08, 0, 0.08], valign: "middle",
     objectName: "results-table" });
-  txt(s, "Held-out over 12 clips, 130 transitions. Lower is better except event F1.",
-    { x: M, y: 5.6, w: 8.1, h: 0.4, fontSize: 12, color: C.accent5 });
+  txt(s, "12 webcam clips (9.5 min), 130 transitions labelled by hand; 4-fold cross-validation by clip. Lower is better except event F1.",
+    { x: M, y: 5.6, w: 8.1, h: 0.6, fontSize: 13, color: C.accent5 });
   card(s, 9.1, 1.6, W - M - 9.1, 3.85, "results-takeaways");
   txt(s, [
     { text: "Takeaways", options: { bold: true, fontSize: 19, color: C.text2, breakLine: true, paraSpaceAfter: 8 } },
     ...bullets([
       "FlowGated vs. baseline: no significant difference on any metric",
-      "Motion-only methods have the best event F1",
+      "Motion-only methods have the best event F1 (not significant vs. baseline)",
       "FlowReturn reacts 0.15 s faster than flow only (95% CI −0.28 to −0.02 s)",
       "Rotation from an affine fit did not help",
     ]),
   ], { x: 9.35, y: 1.85, w: W - M - 9.6, h: 3.5, fontSize: 15 });
 }
 
-// ---------------------------------------------------------------- 10 trade-off
-{
-  const s = slide("Trade-off: FlowReturn reacts sooner for the same false-alarm rate", "Results and analysis",
-    "Each curve sweeps one knob: more smoothing goes right and down. Lower-left is better. FlowGated's points " +
-    "sit on the EMA curve, so motion gating did not move the trade-off. FlowReturn's curve is to the left: " +
-    "about five false switches per minute at 0.08 seconds, where EMA needs 0.24 seconds for a similar rate.");
-  s.addImage({ path: A("tradeoff.png"), x: M, y: 1.5, w: 7.3, h: 5.05, objectName: "tradeoff-figure",
-    altText: "False switches per minute against median latency for four methods as each method's knob is swept" });
-  txt(s, [
-    { text: "Lower-left is better", options: { bold: true, fontSize: 19, color: C.text2, breakLine: true, paraSpaceAfter: 12 } },
-    ...bullets([
-      "FlowGated (green) sits on the EMA curve (blue): gating did not move the trade-off",
-      "FlowReturn (red) lies to the left: about 5 false switches per minute at 0.08 s, where EMA needs 0.24 s",
-      "Curves use settings tuned on all clips: they show shape, not held-out scores",
-    ]),
-  ], { x: 8.3, y: 1.8, w: W - M - 8.3, h: 4.5, fontSize: 16 });
-}
-
 // ---------------------------------------------------------------- 11 why
 {
-  const s = slide("Why it fails: a weak classifier and small head turns", "Results and analysis",
+  const s = slide("Why? A near-chance classifier and small head turns", "Results and analysis",
     "Why did the fusion fail? Look at the middle panel: the classifier's probability of away hardly moves " +
     "during the real look-aways, shaded. Its AUC on my webcam is 0.63, close to a coin flip. Motion opens the " +
     "gate, but there is nothing to let through. And motion alone has a limit too: my head turns were small. A " +
@@ -368,11 +353,12 @@ pres.addSection({ title: "Results and analysis" });
 
 // ---------------------------------------------------------------- 11b follow-up: fine-tuned classifier
 {
-  const s = slide("Follow-up: fixing the classifier helps; the gate still does not", "Results and analysis",
+  const s = slide("Experiment 2: a better classifier doubles the score", "Results and analysis",
     "To test my explanation I fine-tuned the classifier on my own clips, with the same four folds, so every " +
     "clip is scored by a model that never saw it. AUC went from 0.63 to 0.93, and plain smoothing more than doubled " +
     "its event F1, from 0.28 to 0.64. So the classifier really was the bottleneck. But even with a good classifier, " +
     "motion gating did not help: once tuned, the gate stays mostly closed and FlowGated becomes plain smoothing. " +
+    "I also tried the simplest fusion, away if either the classifier or motion says so: 0.66, not a significant gain. " +
     "Caveat: this is one person, so it shows adaptation to me and my camera, not generalisation.");
   const stat = (x, big, small, name) => {
     card(s, x, 1.6, 3.0, 2.2, name);
@@ -386,13 +372,14 @@ pres.addSection({ title: "Results and analysis" });
     ["EMA + hysteresis", "5.0", "36%", "0.64"],
     ["FlowGated, original grid", "9.0", "43%", "0.51"],
     ["FlowGated, wider grid", "5.2", "35%", "0.64"],
+    ["EMA OR FlowReturn", "4.0", "37%", "0.66"],
     ["FlowReturn (no classifier)", "9.9", "68%", "0.32"],
   ];
   const head = hdr.map((t, j) => ({ text: t, options: { bold: true, color: HEX.dk2, fill: { color: HEX.lt2 },
     align: j < 1 ? "left" : "right" } }));
   const body = rows.map((r) => r.map((t, j) => ({ text: t, options: { color: HEX.dk1, fill: { color: "FFFFFF" },
     align: j < 1 ? "left" : "right" } })));
-  s.addTable([head, ...body], { x: M, y: 4.1, w: 6.3, colW: [2.9, 1.3, 0.95, 1.15], fontSize: 14, rowH: 0.44,
+  s.addTable([head, ...body], { x: M, y: 4.05, w: 6.3, colW: [2.9, 1.3, 0.95, 1.15], fontSize: 14, rowH: 0.4,
     border: { type: "solid", pt: 0.75, color: "DDDDDD" }, margin: [0, 0.08, 0, 0.08], valign: "middle",
     objectName: "ft-table" });
   card(s, 7.4, 1.6, W - M - 7.4, 4.75, "ft-takeaways");
@@ -403,6 +390,7 @@ pres.addSection({ title: "Results and analysis" });
       "The classifier was the bottleneck",
       "Even with a good classifier, motion gating adds nothing: tuned, the gate stays mostly closed",
       "Original FlowGated grid: significantly worse (F1 −0.13, CI −0.22 to −0.04)",
+      "Late fusion (away if either says so): F1 0.66, not significant (CI −0.02 to +0.06)",
       "One subject: adaptation to me and my camera, not generalisation",
     ]),
   ], { x: 7.65, y: 1.85, w: W - M - 7.9, h: 4.4, fontSize: 15 });
@@ -448,7 +436,79 @@ pres.addSection({ title: "Conclusions" });
   ], { placeholder: "body" });
   s.addImage({ path: A("tracking.png"), x: 7.9, y: 1.3, w: 4.8, h: 4.8, objectName: "tracking-photo-end",
     altText: "Webcam frame with tracked facial feature points" });
-  s.addNotes("Thank you. The demo runs in the browser if you want to try it. Happy to take questions.");
+  s.addNotes(SCRIPT.THANKS);
+}
+
+// ---------------------------------------------------------------- backup: trade-off
+pres.addSection({ title: "Backup" });
+{
+  const s = slide("Backup: trade-off between false alarms and delay", "Backup",
+    "Each curve sweeps one knob: more smoothing goes right and down. Lower-left is better. FlowGated's points " +
+    "sit on the EMA curve, so motion gating did not move the trade-off. FlowReturn's curve is to the left: " +
+    "about five false switches per minute at 0.08 seconds, where EMA needs 0.24 seconds for a similar rate.");
+  s.addImage({ path: A("tradeoff.png"), x: M, y: 1.5, w: 7.3, h: 5.05, objectName: "tradeoff-figure",
+    altText: "False switches per minute against median latency for four methods as each method's knob is swept" });
+  txt(s, [
+    { text: "Lower-left is better", options: { bold: true, fontSize: 19, color: C.text2, breakLine: true, paraSpaceAfter: 12 } },
+    ...bullets([
+      "FlowGated (green) sits on the EMA curve (blue): gating did not move the trade-off",
+      "FlowReturn (red) lies to the left: about 5 false switches per minute at 0.08 s, where EMA needs 0.24 s",
+      "Curves use settings tuned on all clips: they show shape, not held-out scores",
+    ]),
+  ], { x: 8.3, y: 1.8, w: W - M - 8.3, h: 4.5, fontSize: 16 });
+}
+
+// ---------------------------------------------------------------- 5 pipeline
+{
+  const s = slide("Backup: system pipeline", "Backup",
+    "The pipeline. Each webcam frame goes two ways. The existing frozen classifier gives the probability of " +
+    "looking away. The new branch finds the face, tracks corner points on it with pyramidal Lucas-Kanade, and " +
+    "summarises head motion. A decision policy combines them. Only the policy differs between the methods I " +
+    "compare, so any difference comes from how motion is used.");
+  const box = (x, y, w, h, t, fill, name, col) => {
+    s.addShape(pres.shapes.ROUNDED_RECTANGLE, { x, y, w, h, rectRadius: 0.08, fill: { color: fill },
+      line: { color: fill }, objectName: name });
+    txt(s, t, { x: x + 0.15, y, w: w - 0.3, h, fontSize: 16, align: "center", valign: "middle", color: col || C.text1 });
+  };
+  const arrow = (x, y, w, h) => s.addShape(pres.shapes.LINE, { x, y, w, h, line: { color: C.accent5, width: 1.75,
+    endArrowType: "triangle" } });
+  box(M, 3.05, 1.9, 1.2, "Webcam frame", C.background2, "pipe-frame");
+  box(3.1, 1.75, 3.5, 1.3, [{ text: "Frozen MobileNetV3-Small", options: { bold: true, breakLine: true } },
+    { text: "p(away) per frame" }], C.background2, "pipe-clf");
+  box(3.1, 4.25, 3.5, 1.5, [{ text: "Face tracker + Lucas–Kanade", options: { bold: true, breakLine: true } },
+    { text: "head motion, face lost, rotation" }], HEX.accent1, "pipe-flow", C.background1);
+  box(7.4, 3.05, 2.6, 1.2, [{ text: "Decision policy", options: { bold: true, breakLine: true } },
+    { text: "7 compared" }], C.text2, "pipe-policy", C.background1);
+  box(10.8, 3.05, 1.9, 1.2, "On screen / away", C.background2, "pipe-out");
+  arrow(2.5, 3.4, 0.6, -0.95); arrow(2.5, 3.9, 0.6, 1.0);
+  arrow(6.6, 2.4, 0.8, 0.95); arrow(6.6, 5.0, 0.8, -1.05); arrow(10.0, 3.65, 0.8, 0);
+  txt(s, "New in this project: the orange branch and the motion-based policies. The classifier is never retrained.",
+    { x: M, y: 6.25, w: W - 2 * M, h: 0.5, fontSize: 16, color: C.accent5 });
+}
+
+// ---------------------------------------------------------------- 8 setup
+{
+  const s = slide("Backup: data and evaluation setup", "Backup",
+    "Data. I recorded twelve clips with a voice that told me when to look away: head turns, looking at my " +
+    "phone, eye-only glances, plus distractors like nodding or touching my face while still looking at the " +
+    "screen. Two clips have no cues at all. I then placed all 130 transitions on their exact frame by hand, " +
+    "because the cue times are about 1.7 seconds early. Everything is tuned with 4-fold cross-validation, so " +
+    "each clip is scored by settings that never saw it.");
+  const stats = [["12", "clips (10 cued, 2 natural)"], ["9.5", "minutes of webcam video"],
+    ["130", "transitions placed by hand"], ["4-fold", "cross-validation by clip"]];
+  const sw = (W - 2 * M - 0.9) / 4;
+  stats.forEach(([big, small], i) => {
+    const x = M + i * (sw + 0.3);
+    card(s, x, 1.65, sw, 1.9, "setup-stat-" + i);
+    txt(s, big, { x: x + 0.25, y: 1.8, w: sw - 0.5, h: 0.9, fontSize: 44, bold: true, color: C.accent1 });
+    txt(s, small, { x: x + 0.25, y: 2.75, w: sw - 0.5, h: 0.7, fontSize: 15 });
+  });
+  txt(s, bullets([
+    "A spoken cue tells the subject when to look away: head turns, phone, eye-only glances",
+    "Distractors that are not look-aways: nodding, leaning back, touching the face, stretching",
+    "Labels never derived from the flow signal; detections count if within ±1 s of the labelled frame",
+    "Every method gets the same grid search for event F1; 95% bootstrap confidence intervals over clips",
+  ]), { x: M, y: 3.95, w: W - 2 * M, h: 2.6, fontSize: 17 });
 }
 
 pres.writeFile({ fileName: OUT }).then(async () => {
