@@ -365,29 +365,11 @@ pres.addSection({ title: "Results and analysis" });
     { text: "Takeaways", options: { bold: true, fontSize: 19, color: C.text2, breakLine: true, paraSpaceAfter: 8 } },
     ...bullets([
       "FlowGated vs. baseline: no significant difference on any metric",
-      "Motion-only methods have the best event F1",
+      "Motion-only methods have the best event F1 (not significant vs. baseline)",
       "FlowReturn reacts 0.15 s faster than flow only (95% CI −0.28 to −0.02 s)",
       "Rotation from an affine fit did not help",
     ]),
   ], { x: 9.35, y: 1.85, w: W - M - 9.6, h: 3.5, fontSize: 15 });
-}
-
-// ---------------------------------------------------------------- 10 trade-off
-{
-  const s = slide("Trade-off: FlowReturn reacts sooner for the same false-alarm rate", "Results and analysis",
-    "Each curve sweeps one knob: more smoothing goes right and down. Lower-left is better. FlowGated's points " +
-    "sit on the EMA curve, so motion gating did not move the trade-off. FlowReturn's curve is to the left: " +
-    "about five false switches per minute at 0.08 seconds, where EMA needs 0.24 seconds for a similar rate.");
-  s.addImage({ path: A("tradeoff.png"), x: M, y: 1.5, w: 7.3, h: 5.05, objectName: "tradeoff-figure",
-    altText: "False switches per minute against median latency for four methods as each method's knob is swept" });
-  txt(s, [
-    { text: "Lower-left is better", options: { bold: true, fontSize: 19, color: C.text2, breakLine: true, paraSpaceAfter: 12 } },
-    ...bullets([
-      "FlowGated (green) sits on the EMA curve (blue): gating did not move the trade-off",
-      "FlowReturn (red) lies to the left: about 5 false switches per minute at 0.08 s, where EMA needs 0.24 s",
-      "Curves use settings tuned on all clips: they show shape, not held-out scores",
-    ]),
-  ], { x: 8.3, y: 1.8, w: W - M - 8.3, h: 4.5, fontSize: 16 });
 }
 
 // ---------------------------------------------------------------- 11 why
@@ -494,6 +476,25 @@ pres.addSection({ title: "Conclusions" });
   s.addImage({ path: A("tracking.png"), x: 7.9, y: 1.3, w: 4.8, h: 4.8, objectName: "tracking-photo-end",
     altText: "Webcam frame with tracked facial feature points" });
   s.addNotes("Thank you. The demo runs in the browser if you want to try it. Happy to take questions.");
+}
+
+// ---------------------------------------------------------------- backup: trade-off
+pres.addSection({ title: "Backup" });
+{
+  const s = slide("Backup: trade-off between false alarms and delay", "Backup",
+    "Each curve sweeps one knob: more smoothing goes right and down. Lower-left is better. FlowGated's points " +
+    "sit on the EMA curve, so motion gating did not move the trade-off. FlowReturn's curve is to the left: " +
+    "about five false switches per minute at 0.08 seconds, where EMA needs 0.24 seconds for a similar rate.");
+  s.addImage({ path: A("tradeoff.png"), x: M, y: 1.5, w: 7.3, h: 5.05, objectName: "tradeoff-figure",
+    altText: "False switches per minute against median latency for four methods as each method's knob is swept" });
+  txt(s, [
+    { text: "Lower-left is better", options: { bold: true, fontSize: 19, color: C.text2, breakLine: true, paraSpaceAfter: 12 } },
+    ...bullets([
+      "FlowGated (green) sits on the EMA curve (blue): gating did not move the trade-off",
+      "FlowReturn (red) lies to the left: about 5 false switches per minute at 0.08 s, where EMA needs 0.24 s",
+      "Curves use settings tuned on all clips: they show shape, not held-out scores",
+    ]),
+  ], { x: 8.3, y: 1.8, w: W - M - 8.3, h: 4.5, fontSize: 16 });
 }
 
 pres.writeFile({ fileName: OUT }).then(async () => {

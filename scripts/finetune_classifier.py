@@ -81,12 +81,13 @@ def main():
     ap.add_argument("--lr", type=float, default=1e-4)
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--stride", type=int, default=2, help="use every n-th training frame")
+    ap.add_argument("--save", default="", help="save the fine-tuned checkpoint here")
     args = ap.parse_args()
-    torch.manual_seed(args.fold)
-    np.random.seed(args.fold)
+    torch.manual_seed(args.fold % 1000)
+    np.random.seed(args.fold % 1000)
 
     folds = json.load(open(args.folds_json))["folds"]
-    test_ids = folds[args.fold]
+    test_ids = folds[args.fold] if args.fold >= 0 else []  # --fold -1: train on all clips (for the demo)
     clips = {c.clip_id: c for c in list_clips(args.clips, verified_only=True)}
     data = {}
     for cid, c in clips.items():
@@ -135,6 +136,12 @@ def main():
         print(f"fold {args.fold} epoch {ep + 1}/{args.epochs} loss {tot / len(Xt):.4f} ({time.time() - t0:.0f}s)", flush=True)
 
     model.eval()
+    if args.save:
+        ck = torch.load(args.ckpt, map_location="cpu")
+        ck["model_state"] = {k: v.cpu() for k, v in model.state_dict().items()}
+        ck["finetuned_on"] = "12 webcam clips of one subject (away=distracted, on-screen=focused)"
+        torch.save(ck, args.save)
+        print("saved", args.save, flush=True)
     os.makedirs(args.out, exist_ok=True)
     from sklearn.metrics import roc_auc_score
     for cid in test_ids:
