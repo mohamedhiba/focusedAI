@@ -49,9 +49,19 @@ pres.defineSlideMaster({
   ],
 });
 
+const RUBRIC = ["Problem statement", "Related work", "Proposed approach", "Results and analysis", "Conclusions"];
+function progress(s, section) {
+  // footer: the five rubric sections, the current one highlighted (tells the audience where we are)
+  RUBRIC.forEach((r, i) => {
+    const cur = r === section;
+    s.addText((i + 1) + "  " + r, { isTextBox: true, x: M + i * 2.2, y: 6.95, w: 2.15, h: 0.32, fontSize: 11, margin: 0,
+      bold: cur, color: cur ? C.accent1 : C.accent5, valign: "middle", objectName: "progress-" + i });
+  });
+}
 function slide(title, section, notes) {
   const s = pres.addSlide({ masterName: "CONTENT", sectionTitle: section });
   s.addText(title, { placeholder: "title" });
+  if (RUBRIC.includes(section)) progress(s, section);
   if (notes) s.addNotes(notes);
   return s;
 }
@@ -83,6 +93,38 @@ pres.addSection({ title: "Introduction" });
     fontSize: 12, color: C.accent5 });
   s.addNotes("Hi, I'm Mohamed. My project asks whether classical optical flow can make a webcam attention " +
     "detector react to look-aways faster and with fewer false alarms, without retraining its neural network.");
+}
+
+// ---------------------------------------------------------------- 1b the story
+{
+  const s = slide("The story of this project in five steps", "Introduction",
+    "Here is the whole talk in one slide. A webcam attention detector flickers, and smoothing makes it late. " +
+    "My idea was to let head motion, measured with optical flow, decide how fast the detector reacts. " +
+    "Experiment one, with the original frozen classifier: the fusion did not beat plain smoothing, and motion alone " +
+    "was the best signal. So I investigated why, and found the classifier is close to a coin flip on my webcam. " +
+    "Experiment two: I fine-tuned it on my clips, and the score doubled, but motion gating still added nothing. " +
+    "The footer on every slide shows which of the five report sections we are in.");
+  const steps = [
+    ["Problem", "A per-frame detector flickers; smoothing makes it late", C.text2],
+    ["Idea", "Let head motion (optical flow) decide how fast to react", C.accent1],
+    ["Experiment 1", "Frozen classifier: the fusion does not beat smoothing; motion alone is best", C.accent2],
+    ["Why?", "The classifier is near chance on my webcam (AUC 0.63)", C.accent4],
+    ["Experiment 2", "Fine-tune it: score doubles (F1 0.28 → 0.64), but the motion gate still adds nothing", C.accent3],
+  ];
+  const cw = (W - 2 * M - 4 * 0.25) / 5;
+  steps.forEach(([head, body, col], i) => {
+    const x = M + i * (cw + 0.25);
+    card(s, x, 1.7, cw, 3.6, "story-" + i);
+    txt(s, String(i + 1), { x: x + 0.25, y: 1.9, w: 1.0, h: 0.8, fontSize: 40, bold: true, color: col });
+    txt(s, head, { x: x + 0.25, y: 2.75, w: cw - 0.5, h: 0.5, fontSize: 19, bold: true, color: col });
+    txt(s, body, { x: x + 0.25, y: 3.3, w: cw - 0.5, h: 1.9, fontSize: 15 });
+    if (i < 4) s.addShape(pres.shapes.LINE, { x: x + cw + 0.02, y: 3.5, w: 0.21, h: 0,
+      line: { color: C.accent5, width: 1.5, endArrowType: "triangle" } });
+  });
+  card(s, M, 5.6, W - 2 * M, 0.95, "story-answer");
+  txt(s, [{ text: "Answer: ", options: { bold: true, color: C.text2 } },
+    { text: "optical flow is a cheap, reliable motion signal, but the real bottleneck was the classifier, and once it works, simple smoothing is enough." }],
+  { x: M + 0.3, y: 5.6, w: W - 2 * M - 0.6, h: 0.95, valign: "middle", fontSize: 17 });
 }
 
 // ---------------------------------------------------------------- 2 why
@@ -268,7 +310,7 @@ pres.addSection({ title: "Proposed approach" });
 // ---------------------------------------------------------------- 8 setup
 pres.addSection({ title: "Results and analysis" });
 {
-  const s = slide("Experiment: 12 webcam clips, every transition labelled by hand", "Results and analysis",
+  const s = slide("Setup: 12 webcam clips, 130 transitions labelled by hand", "Results and analysis",
     "Data. I recorded twelve clips with a voice that told me when to look away: head turns, looking at my " +
     "phone, eye-only glances, plus distractors like nodding or touching my face while still looking at the " +
     "screen. Two clips have no cues at all. I then placed all 130 transitions on their exact frame by hand, " +
@@ -293,7 +335,7 @@ pres.addSection({ title: "Results and analysis" });
 
 // ---------------------------------------------------------------- 9 results table
 {
-  const s = slide("Results: motion alone does best; fusion does not beat smoothing", "Results and analysis",
+  const s = slide("Experiment 1: the fusion does not beat smoothing", "Results and analysis",
     "Held-out results. The raw classifier switches 76 times a minute. The deployed demo misses 82 percent. " +
     "EMA with hysteresis is the baseline. FlowGated, the fusion, is not significantly better than the baseline " +
     "on any metric. The two motion-only methods have the best event F1, and FlowReturn reacts in 0.04 seconds, " +
@@ -350,7 +392,7 @@ pres.addSection({ title: "Results and analysis" });
 
 // ---------------------------------------------------------------- 11 why
 {
-  const s = slide("Why it fails: a weak classifier and small head turns", "Results and analysis",
+  const s = slide("Why? A near-chance classifier and small head turns", "Results and analysis",
     "Why did the fusion fail? Look at the middle panel: the classifier's probability of away hardly moves " +
     "during the real look-aways, shaded. Its AUC on my webcam is 0.63, close to a coin flip. Motion opens the " +
     "gate, but there is nothing to let through. And motion alone has a limit too: my head turns were small. A " +
@@ -368,11 +410,12 @@ pres.addSection({ title: "Results and analysis" });
 
 // ---------------------------------------------------------------- 11b follow-up: fine-tuned classifier
 {
-  const s = slide("Follow-up: fixing the classifier helps; the gate still does not", "Results and analysis",
+  const s = slide("Experiment 2: a better classifier doubles the score", "Results and analysis",
     "To test my explanation I fine-tuned the classifier on my own clips, with the same four folds, so every " +
     "clip is scored by a model that never saw it. AUC went from 0.63 to 0.93, and plain smoothing more than doubled " +
     "its event F1, from 0.28 to 0.64. So the classifier really was the bottleneck. But even with a good classifier, " +
     "motion gating did not help: once tuned, the gate stays mostly closed and FlowGated becomes plain smoothing. " +
+    "I also tried the simplest fusion, away if either the classifier or motion says so: 0.66, not a significant gain. " +
     "Caveat: this is one person, so it shows adaptation to me and my camera, not generalisation.");
   const stat = (x, big, small, name) => {
     card(s, x, 1.6, 3.0, 2.2, name);
@@ -386,13 +429,14 @@ pres.addSection({ title: "Results and analysis" });
     ["EMA + hysteresis", "5.0", "36%", "0.64"],
     ["FlowGated, original grid", "9.0", "43%", "0.51"],
     ["FlowGated, wider grid", "5.2", "35%", "0.64"],
+    ["EMA OR FlowReturn", "4.0", "37%", "0.66"],
     ["FlowReturn (no classifier)", "9.9", "68%", "0.32"],
   ];
   const head = hdr.map((t, j) => ({ text: t, options: { bold: true, color: HEX.dk2, fill: { color: HEX.lt2 },
     align: j < 1 ? "left" : "right" } }));
   const body = rows.map((r) => r.map((t, j) => ({ text: t, options: { color: HEX.dk1, fill: { color: "FFFFFF" },
     align: j < 1 ? "left" : "right" } })));
-  s.addTable([head, ...body], { x: M, y: 4.1, w: 6.3, colW: [2.9, 1.3, 0.95, 1.15], fontSize: 14, rowH: 0.44,
+  s.addTable([head, ...body], { x: M, y: 4.05, w: 6.3, colW: [2.9, 1.3, 0.95, 1.15], fontSize: 14, rowH: 0.4,
     border: { type: "solid", pt: 0.75, color: "DDDDDD" }, margin: [0, 0.08, 0, 0.08], valign: "middle",
     objectName: "ft-table" });
   card(s, 7.4, 1.6, W - M - 7.4, 4.75, "ft-takeaways");
@@ -403,6 +447,7 @@ pres.addSection({ title: "Results and analysis" });
       "The classifier was the bottleneck",
       "Even with a good classifier, motion gating adds nothing: tuned, the gate stays mostly closed",
       "Original FlowGated grid: significantly worse (F1 −0.13, CI −0.22 to −0.04)",
+      "Late fusion (away if either says so): F1 0.66, not significant (CI −0.02 to +0.06)",
       "One subject: adaptation to me and my camera, not generalisation",
     ]),
   ], { x: 7.65, y: 1.85, w: W - M - 7.9, h: 4.4, fontSize: 15 });

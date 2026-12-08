@@ -675,7 +675,8 @@ average $p(\text{away})$: away / on-screen & 0.45 / 0.38 & \textbf{0.85 / 0.27}\
 EMA + hysteresis: event F1 & 0.28 & \textbf{0.64}\\
 EMA + hysteresis: miss rate & 0.75 & \textbf{0.36}\\
 FlowGated, original grid: event F1 & 0.26 & 0.51\\
-FlowGated, wider grid: event F1 & -- & 0.64\\\bottomrule
+FlowGated, wider grid: event F1 & -- & 0.64\\
+EMA OR FlowReturn: event F1 & -- & 0.66 (n.s.)\\\bottomrule
 \end{tabular}}
 \end{center}
 
@@ -692,8 +693,11 @@ significantly \emph{worse} (F1 $-0.13$, CI $[-0.22,-0.04]$, CI excludes 0): fidg
 and lets the classifier's leftover noise through. With a wider grid, tuning keeps the gate almost
 always closed, so FlowGated becomes plain smoothing (F1 0.64 vs 0.64, CI $[-0.03, 0.06]$).
 
-\textbf{Step 4: the conclusion.} A good classifier with simple smoothing is enough; motion gating adds
-nothing in either case.
+\textbf{Step 4: one more try.} ``Away if \emph{either} the smoothed classifier \emph{or} motion says
+away'' scored F1 0.66 vs 0.64. The CI $[-0.015, 0.062]$ contains 0, so it is not a real gain.
+
+\textbf{Step 5: the conclusion.} A good classifier with simple smoothing is enough; rule-based motion
+fusion adds nothing measurable in any form we tried.
 \end{ex}
 
 \begin{trap}

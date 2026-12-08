@@ -52,6 +52,9 @@ def method_grids(away_index: int, labels, wide_gated: bool = False):
                                       tau_m=[0.006, 0.01, 0.015, 0.025], hold=[8, 15, 30],
                                       use_lost=[True, False], use_disp=[False, True], tau_disp=[0.2]) if g["lo"] <= g["hi"]],
     }
+    G["EmaOrFlow"] = grid(away_index=[away_index], s=[0.7, 0.8, 0.9], hi=[0.6, 0.7, 0.8], lo=[0.3, 0.4],
+                          win=[10], tau_on=[0.08, 0.12, 0.16, 0.2, 0.25], ret_frac=[0.5], min_away=[5, 10],
+                          lost_frames=[6, 10], back_frames=[6])
     if wide_gated:  # wider grid for the fine-tuned classifier: includes EMA-like settings and a rarely-open gate
         G["FlowGated"] = [g for g in grid(away_index=[away_index], s_slow=[0.7, 0.8, 0.85, 0.9, 0.95],
                                           s_fast=[0.3, 0.5, 0.6, 0.7], hi=[0.6, 0.7, 0.8], lo=[0.3, 0.4],
@@ -65,6 +68,7 @@ POLICY_CLASS = {"DemoAsDeployed": "DemoBaseline", "FlowReturnYaw": "FlowReturn"}
 DISPLAY = {
     "RawArgmax": "Raw argmax", "DemoAsDeployed": "Demo (as deployed)", "DemoBaseline": "Demo logic (tuned)",
     "EmaSchmitt": "EMA + hysteresis", "FlowOnly": "Flow only", "FlowReturn": "FlowReturn (motion only)", "FlowReturnYaw": "FlowReturn + yaw", "FlowGated": "FlowGated (ours)",
+    "EmaOrFlow": "EMA OR FlowReturn",
 }
 ORDER = ["RawArgmax", "DemoAsDeployed", "DemoBaseline", "EmaSchmitt", "FlowOnly", "FlowReturn", "FlowReturnYaw", "FlowGated"]
 
@@ -170,7 +174,7 @@ def make_figures(out, methods_params, clip_ids, tol, curves):
     import matplotlib.pyplot as plt
     plt.rcParams.update({"font.size": 9, "axes.spines.top": False, "axes.spines.right": False})
     colors = {"RawArgmax": "#999999", "DemoAsDeployed": "#c9a227", "DemoBaseline": "#8c6bb1",
-              "EmaSchmitt": "#1f5fa6", "FlowOnly": "#d2781e", "FlowReturn": "#c0392b", "FlowReturnYaw": "#7b2d8b", "FlowGated": "#1e8c5a"}
+              "EmaSchmitt": "#1f5fa6", "FlowOnly": "#d2781e", "FlowReturn": "#c0392b", "FlowReturnYaw": "#7b2d8b", "FlowGated": "#1e8c5a", "EmaOrFlow": "#555555"}
 
     # trade-off curves
     fig, ax = plt.subplots(figsize=(5.2, 3.6))
