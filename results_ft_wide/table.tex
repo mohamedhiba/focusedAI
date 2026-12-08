@@ -1,0 +1,10 @@
+\begin{tabular}{lrrrrrr}
+\toprule
+Method & FS/min & Miss rate & Event F1 & Lat.\ median (s) & Lat.\ p90 (s) & Frame acc. \\
+\midrule
+Raw argmax & 81.90 & 0.12 & 0.22 & 0.04 & 0.33 & 0.81 \\
+EMA + hysteresis & 4.95 & 0.36 & 0.64 & 0.29 & 0.65 & 0.81 \\
+FlowReturn (motion only) & 9.89 & 0.68 & 0.32 & 0.04 & 0.54 & 0.62 \\
+FlowGated (ours) & 5.16 & 0.35 & 0.64 & 0.29 & 0.65 & 0.81 \\
+\bottomrule
+\end{tabular}

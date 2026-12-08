@@ -1,0 +1,14 @@
+\begin{tabular}{lrrrrr}
+\toprule
+Method & miss rate: eyes & miss rate: other & miss rate: phone & miss rate: turn & FS in distractors \\
+\midrule
+Raw argmax & 0.16 & 0.17 & 0.15 & 0.08 & 91 \\
+Demo (as deployed) & 0.32 & 0.50 & 0.33 & 0.21 & 23 \\
+Demo logic (tuned) & 0.50 & 0.33 & 0.44 & 0.26 & 8 \\
+EMA + hysteresis & 0.45 & 0.50 & 0.41 & 0.25 & 7 \\
+Flow only & 0.86 & 0.50 & 0.44 & 0.70 & 6 \\
+FlowReturn (motion only) & 0.84 & 0.50 & 0.48 & 0.66 & 8 \\
+FlowReturn + yaw & 0.84 & 0.50 & 0.48 & 0.66 & 15 \\
+FlowGated (ours) & 0.66 & 0.17 & 0.37 & 0.30 & 15 \\
+\bottomrule
+\end{tabular}

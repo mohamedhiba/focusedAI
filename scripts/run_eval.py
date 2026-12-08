@@ -33,7 +33,7 @@ def grid(**axes):
     return [dict(zip(keys, v)) for v in itertools.product(*(axes[k] for k in keys))]
 
 
-def method_grids(away_index: int, labels):
+def method_grids(away_index: int, labels, wide_gated: bool = False):
     G = {
         "RawArgmax": [dict(labels=labels)],
         "DemoAsDeployed": [dict(labels=labels, smooth=0.0, switch=0.05, fix_hold=False)],
@@ -52,6 +52,12 @@ def method_grids(away_index: int, labels):
                                       tau_m=[0.006, 0.01, 0.015, 0.025], hold=[8, 15, 30],
                                       use_lost=[True, False], use_disp=[False, True], tau_disp=[0.2]) if g["lo"] <= g["hi"]],
     }
+    if wide_gated:  # wider grid for the fine-tuned classifier: includes EMA-like settings and a rarely-open gate
+        G["FlowGated"] = [g for g in grid(away_index=[away_index], s_slow=[0.7, 0.8, 0.85, 0.9, 0.95],
+                                          s_fast=[0.3, 0.5, 0.6, 0.7], hi=[0.6, 0.7, 0.8], lo=[0.3, 0.4],
+                                          mid_fast=[0.5, 0.6], tau_m=[0.01, 0.015, 0.025, 0.04, 0.06, 0.1],
+                                          hold=[4, 8, 15], use_lost=[True, False], use_disp=[False],
+                                          tau_disp=[0.2]) if g["lo"] <= g["hi"]]
     return G
 
 
@@ -281,6 +287,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--workers", type=int, default=os.cpu_count())
     ap.add_argument("--methods", default=",".join(ORDER))
+    ap.add_argument("--wide_gated", action="store_true", help="wider FlowGated grid (fine-tuned classifier)")
     args = ap.parse_args()
 
     DATA.update(load_data(args.clips, args.cache))
@@ -289,7 +296,7 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     ids = sorted(DATA)
     labels = DATA[ids[0]]["labels"]
-    grids = method_grids(labels.index("distracted"), labels)
+    grids = method_grids(labels.index("distracted"), labels, args.wide_gated)
     methods = [m for m in args.methods.split(",") if m in grids]
     K = max(2, min(args.folds, len(ids)))
     rng = np.random.default_rng(args.seed)

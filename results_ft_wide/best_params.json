@@ -1,0 +1,31 @@
+{
+  "RawArgmax": {},
+  "EmaSchmitt": {
+    "away_index": 0,
+    "s": 0.8,
+    "hi": 0.7,
+    "lo": 0.4
+  },
+  "FlowReturn": {
+    "win": 10,
+    "tau_on": 0.12,
+    "ret_frac": 0.5,
+    "min_away": 10,
+    "lost_frames": 6,
+    "back_frames": 6,
+    "k_yaw": 0.0
+  },
+  "FlowGated": {
+    "away_index": 0,
+    "s_slow": 0.8,
+    "s_fast": 0.6,
+    "hi": 0.7,
+    "lo": 0.4,
+    "mid_fast": 0.5,
+    "tau_m": 0.04,
+    "hold": 4,
+    "use_lost": false,
+    "use_disp": false,
+    "tau_disp": 0.2
+  }
+}

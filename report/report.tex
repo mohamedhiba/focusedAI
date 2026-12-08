@@ -42,6 +42,9 @@ gating did not measurably improve on plain smoothing. The limiting factor is the
 separates away from on-screen frames with an ROC AUC of only \metaauc{} on this webcam; a motion-only
 detector that ignores the classifier reached the highest event F1 (\rFlowReturneventf{}), but small
 head turns overlap with ordinary on-screen head motion, which limits any motion-based detector.
+In a follow-up experiment we fine-tuned the classifier on the webcam clips with the same clip folds:
+held-out AUC rose to 0.93 and plain smoothing reached event F1 0.64 (from 0.28), confirming the
+classifier as the bottleneck, but motion gating still gave no measurable gain over plain smoothing.
 \end{abstract}
 
 \section{Problem Statement}
@@ -378,6 +381,55 @@ valid in \metavalidrate\%.
 including preprocessing (batched, Apple M3 Pro). The motion branch therefore fits comfortably in
 a 30\,FPS budget.
 
+\subsection{Follow-up: adapting the classifier to the webcam}\label{sec:ft}
+The analysis above blames the classifier. To test that explanation directly we ran one follow-up
+experiment. We fine-tuned the whole MobileNetV3-Small on our own frames, with away frames as
+\emph{distracted} and on-screen frames as \emph{focused} (class-weighted cross-entropy, AdamW,
+learning rate $10^{-4}$, 4 epochs, every second frame, light flip, brightness and shift augmentation).
+Crucially, we used the \emph{same four clip folds}: for each fold a model was trained on the other nine
+clips only, and it produced the probabilities for the three held-out clips. Each fold took about
+20\,s on one GPU. The decision policies were then tuned and scored exactly as before.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lrrrr}
+\toprule
+Method & FS/min & Miss rate & Event F1 & Lat.\ median (s)\\
+\midrule
+Raw argmax (fine-tuned) & 81.90 & 0.12 & 0.22 & 0.04\\
+EMA + hysteresis (fine-tuned) & 4.95 & 0.36 & 0.64 & 0.29\\
+FlowGated, original grid (fine-tuned) & 8.95 & 0.43 & 0.51 & 0.27\\
+FlowGated, wider grid (fine-tuned) & 5.16 & 0.35 & 0.64 & 0.29\\
+\midrule
+EMA + hysteresis (frozen, Table~\ref{tab:main}) & 6.84 & 0.75 & 0.28 & 0.17\\
+FlowReturn (motion only, no classifier) & 9.89 & 0.68 & 0.32 & 0.04\\
+\bottomrule
+\end{tabular}
+\caption{Follow-up with a classifier fine-tuned per fold on the webcam clips (held-out results,
+\metanclips{} clips, 130 transitions).}
+\label{tab:ft}
+\end{table}
+
+\paragraph{The classifier was the bottleneck.} Held-out frame AUC rose from \metaauc{} to 0.93
+(0.80--0.99 per clip; mean $p(\text{away})$ 0.85 when away vs.\ 0.27 on-screen). Plain EMA +
+hysteresis on the adapted classifier more than doubled its event F1, from 0.28 to 0.64, and cut its
+miss rate from 0.75 to 0.36 (Table~\ref{tab:ft}).
+
+\paragraph{Motion gating still does not help.} With the original FlowGated grid, which was designed for
+the weak classifier and cannot express EMA's best setting, FlowGated was significantly \emph{worse}
+than EMA + hysteresis (event F1 $-0.13$, 95\% CI $[-0.22,-0.04]$; $+3.95$ false switches per minute,
+$[1.41, 6.40]$): motion bursts from fidgeting opened the gate and let classifier noise through. With a
+wider grid that includes EMA-like settings, the tuned gate opens rarely and FlowGated becomes
+practically identical to EMA + hysteresis (F1 $+0.007$, $[-0.034, 0.058]$; latency $+0.005$\,s,
+$[-0.027, 0.048]$). Once the classifier works, the best use of the motion gate found by tuning is
+to stay mostly closed.
+
+\paragraph{Caveats.} All clips are from one subject, so this shows adaptation to one person and camera,
+not generalisation. The policy parameters for a test clip were tuned on clips whose probabilities
+came from models that had seen the test clip during training; this second-order leak affects only
+threshold tuning, not the classifier's held-out predictions. The fine-tuned classifier changes the
+original premise of the study (a fixed model), so we report it as a separate experiment.
+
 \section{Conclusions and Discussion}
 
 \subsection{Discussion}
@@ -399,8 +451,10 @@ event F1 suggests that, for this user and camera, the motion signal carries more
 look-aways than the frozen classifier. Redesigning the motion-only detector (FlowReturn) made it
 respond faster but did not reduce misses, because small head turns overlap with ordinary on-screen
 head motion (Table~\ref{tab:sep}). The proposed fusion is therefore limited by its weakest input; with a classifier that
-transfers to the deployment camera, the same gating logic could behave very differently, and that remains
-untested.
+transfers to the deployment camera, the same gating logic could behave very differently. The follow-up
+in Section~\ref{sec:ft} tested exactly this: adapting the classifier fixed the main problem (F1 0.28 to 0.64), but the
+gate still added nothing, because a reliable classifier no longer needs the speed-up and fidgeting
+motion lets its residual noise through.
 
 \subsection{Limitations}
 
@@ -414,8 +468,8 @@ dependence.
 \item \textbf{Brightness constancy.} Auto-exposure changes and flickering light violate the LK
 assumption; the forward--backward check removes many but not all resulting bad tracks.
 \item \textbf{Frozen classifier.} The classifier was trained on a small dataset of still images with
-limited variation and is likely overfit to it. We deliberately did not retrain it; a better classifier
-would raise all methods.
+limited variation and is likely overfit to it. The main study deliberately did not retrain it; the
+follow-up (Section~\ref{sec:ft}) shows how much adapting it helps, but only within one subject.
 \end{itemize}
 
 \subsection{Conclusion}
@@ -427,8 +481,10 @@ on-screen frames on this camera (AUC \metaauc{}). Head motion on its own was the
 and a redesigned motion-only detector responded significantly faster, but it still missed most
 transitions: this subject's head turns are about as small as ordinary on-screen movement, and eye-only
 glances barely move the head at all. Adding head rotation, estimated from an affine fit to the
-tracked points, did not change this. Improving or replacing the frame classifier, and adding a gaze
-estimator for eye-only glances, are the next steps.
+tracked points, did not change this. Fine-tuning the classifier on the webcam clips, with held-out
+folds, raised AUC from \metaauc{} to 0.93 and event F1 of plain smoothing from 0.28 to 0.64, which
+confirms that the classifier was the bottleneck; even then, motion gating gave no measurable gain.
+The next steps are training on many subjects and adding a gaze estimator for eye-only glances.
 
 \begin{thebibliography}{99}\small
 \bibitem{lucas1981} B.~D. Lucas and T.~Kanade. An iterative image registration technique with an

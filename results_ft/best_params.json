@@ -1,0 +1,56 @@
+{
+  "RawArgmax": {},
+  "DemoAsDeployed": {
+    "smooth": 0.0,
+    "switch": 0.05,
+    "fix_hold": false
+  },
+  "DemoBaseline": {
+    "smooth": 0.8,
+    "switch": 0.3,
+    "fix_hold": true
+  },
+  "EmaSchmitt": {
+    "away_index": 0,
+    "s": 0.8,
+    "hi": 0.7,
+    "lo": 0.4
+  },
+  "FlowOnly": {
+    "tau_on": 0.15,
+    "tau_off": 0.15,
+    "lost_frames": 3,
+    "back_frames": 6
+  },
+  "FlowReturn": {
+    "win": 10,
+    "tau_on": 0.12,
+    "ret_frac": 0.5,
+    "min_away": 10,
+    "lost_frames": 6,
+    "back_frames": 6,
+    "k_yaw": 0.0
+  },
+  "FlowReturnYaw": {
+    "win": 10,
+    "tau_on": 0.12,
+    "ret_frac": 0.5,
+    "min_away": 0,
+    "lost_frames": 6,
+    "back_frames": 6,
+    "k_yaw": 2.0
+  },
+  "FlowGated": {
+    "away_index": 0,
+    "s_slow": 0.9,
+    "s_fast": 0.5,
+    "hi": 0.6,
+    "lo": 0.4,
+    "mid_fast": 0.5,
+    "tau_m": 0.025,
+    "hold": 8,
+    "use_lost": true,
+    "use_disp": false,
+    "tau_disp": 0.2
+  }
+}

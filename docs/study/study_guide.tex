@@ -55,6 +55,9 @@ best score of all (event F1 0.32).
 signal for FlowGated to speed up. (b) Small head turns move the head about as much as fidgeting, and
 eye-only glances move it not at all, so motion alone cannot catch everything. (c) 12 clips of one
 person is a small test, so small differences are not statistically clear.
+\item \textbf{Follow-up.} We then fine-tuned the classifier on our clips (same folds, no cheating): AUC
+0.63 $\to$ 0.93 and plain smoothing F1 0.28 $\to$ 0.64. The classifier really was the bottleneck, but
+even with a good classifier the motion gate added nothing.
 \end{enumerate}
 
 \textbf{The one sentence to remember:} \emph{motion can only speed up a decision that the classifier
@@ -655,6 +658,60 @@ on-screen on this camera.
 \end{chk}
 
 %=====================================================================
+\section{Follow-up: we fine-tuned the classifier}\label{sec:ft}
+
+\begin{idea}
+To test Reason 1 directly, we retrained (\emph{fine-tuned}) the classifier on our own webcam frames:
+away frames as ``distracted'', on-screen frames as ``focused''. We used the \textbf{same 4 clip groups}:
+each model learned from 9 clips and gave the probabilities only for the 3 clips it never saw. Each
+fold took about 20 seconds on one GPU of the lab server.
+\end{idea}
+
+\begin{center}
+{\small\begin{tabular}{lcc}\toprule
+& frozen classifier & fine-tuned classifier\\\midrule
+AUC (0.5 = coin flip) & 0.63 & \textbf{0.93}\\
+average $p(\text{away})$: away / on-screen & 0.45 / 0.38 & \textbf{0.85 / 0.27}\\
+EMA + hysteresis: event F1 & 0.28 & \textbf{0.64}\\
+EMA + hysteresis: miss rate & 0.75 & \textbf{0.36}\\
+FlowGated, original grid: event F1 & 0.26 & 0.51\\
+FlowGated, wider grid: event F1 & -- & 0.64\\\bottomrule
+\end{tabular}}
+\end{center}
+
+\begin{ex}[: reading the follow-up]
+\textbf{Step 1: did the classifier get better?} Yes: AUC 0.63 $\to$ 0.93, and away frames now average
+0.85 instead of 0.45. Our Section~\ref{sec:why} example (the gate opens, $p$ stays near 0.45) no longer
+happens.
+
+\textbf{Step 2: did plain smoothing get better?} Yes, a lot: F1 0.28 $\to$ 0.64. So \textbf{the
+classifier was the bottleneck}, as we claimed.
+
+\textbf{Step 3: does the motion gate help now?} No. With the original settings FlowGated was
+significantly \emph{worse} (F1 $-0.13$, CI $[-0.22,-0.04]$, CI excludes 0): fidgeting opens the gate
+and lets the classifier's leftover noise through. With a wider grid, tuning keeps the gate almost
+always closed, so FlowGated becomes plain smoothing (F1 0.64 vs 0.64, CI $[-0.03, 0.06]$).
+
+\textbf{Step 4: the conclusion.} A good classifier with simple smoothing is enough; motion gating adds
+nothing in either case.
+\end{ex}
+
+\begin{trap}
+Say the caveat: it is still one person. This shows the model can adapt to \emph{you and your camera},
+not that it works for everyone. Also, fine-tuning changes the original premise (a fixed classifier), so
+it is presented as a separate follow-up experiment.
+\end{trap}
+
+\begin{chk}
+What would make it better next?
+
+\textbf{Answer:} (1) train on many people and test on unseen people; (2) iris tracking (MediaPipe Face
+Mesh) for eye-only glances, still 45\% missed; (3) a learned fusion, e.g.\ a small GRU over the classifier
+output and flow features, since motion catches 85--92\% of phone glances but the classifier still misses
+41\%; (4) real head-pose angles with \texttt{cv2.solvePnP}.
+\end{chk}
+
+%=====================================================================
 \section{What did work}
 
 \begin{itemize}
@@ -666,7 +723,7 @@ latency among smoothed methods (0.04\,s), without using the classifier at all.
 \item \textbf{We found a real bug} in the deployed demo: its hold logic can freeze on one label forever
 (misses 82\% of events).
 \item \textbf{A careful, honest evaluation:} 130 hand-placed events, cross-validation, paired bootstrap.
-\item \textbf{We found the bottleneck:} the classifier (AUC 0.63), not the smoothing.
+\item \textbf{We found the bottleneck and proved it:} fine-tuning the classifier lifted F1 from 0.28 to 0.64.
 \end{itemize}
 
 \begin{say}
