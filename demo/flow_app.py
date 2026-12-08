@@ -40,9 +40,24 @@ def find_ckpt():
 
 CLF = FrameClassifier(find_ckpt(), device="cpu")
 AI = CLF.away_index
-FT_PATH = os.getenv("FT_CKPT_PATH", "weights/finetuned_webcam.pt")
+
+
+def find_ft_ckpt():
+    path = os.getenv("FT_CKPT_PATH", "weights/finetuned_webcam.pt")
+    if os.path.exists(path):
+        return path
+    try:
+        from huggingface_hub import hf_hub_download
+        return hf_hub_download(repo_id=os.getenv("HF_WEIGHTS_REPO", "Mohamedhiba/focusedAI-engage-v2"),
+                               filename="finetuned_webcam.pt")
+    except Exception as e:  # demo still works with the original classifier only
+        print("fine-tuned weights not available:", e)
+        return None
+
+
+FT_PATH = find_ft_ckpt()
 # fine-tuned model: trained with plain softmax (no demo bias/temperature) on away vs on-screen only
-CLF_FT = FrameClassifier(FT_PATH, device="cpu", temp=1.0, bias={}) if os.path.exists(FT_PATH) else None
+CLF_FT = FrameClassifier(FT_PATH, device="cpu", temp=1.0, bias={}) if FT_PATH else None
 FI = CLF.labels.index("focused")
 
 
