@@ -44,14 +44,23 @@ detector that ignores the classifier reached the highest event F1 (\rFlowReturne
 head turns overlap with ordinary on-screen head motion, which limits any motion-based detector.
 \end{abstract}
 
-\section{Introduction}
+\section{Problem Statement}
 
-focusedAI is a real-time classifier that labels webcam frames as \emph{focused}, \emph{neutral} or
-\emph{distracted} with a MobileNetV3-Small network~\cite{howard2019}. For a study-session tool, the
-decision that matters is binary and temporal: \emph{when} does the user look away from the screen, and
-when do they come back? Applied frame by frame, the classifier flickers. The existing demo suppresses
-flicker with an exponential moving average (EMA) and hysteresis, but any fixed amount of smoothing trades
-fewer false alerts for slower reactions to real transitions.
+\paragraph{Why.} Webcam-based attention tools, such as study timers that pause or nudge a student who
+stops looking at the screen, are only useful if their alerts are timely and trustworthy. An alert that
+fires while the user is reading is annoying and quickly gets the tool switched off; an alert that comes
+seconds after the user looked away, or never, defeats its purpose. The decision is therefore not a
+per-image classification problem but a \emph{temporal} one: \emph{when} does the user look away from the
+screen, and when do they come back?
+
+\paragraph{What.} focusedAI is a real-time classifier that labels webcam frames as \emph{focused},
+\emph{neutral} or \emph{distracted} with a MobileNetV3-Small network~\cite{howard2019}. Applied frame by
+frame, it flickers. The existing demo suppresses flicker with an exponential moving average (EMA) and
+hysteresis, but any fixed amount of smoothing trades fewer false alerts for slower reactions to real
+transitions. We ask whether head motion, measured with classical optical flow on facial feature points,
+can improve this trade-off \emph{without changing the classifier}. Formally, given a stream of frames,
+a method outputs a binary state (on screen / away) per frame, and is judged by three numbers: false
+switches per minute, missed transitions, and response latency to correctly detected transitions.
 
 Our hypothesis is that real look-aways are almost always accompanied by visible head motion, while
 classifier flicker is not. Head motion is cheap to measure with sparse optical flow: track corners on
@@ -61,13 +70,54 @@ classifier itself fixed so that any change in behaviour comes from the motion si
 
 \paragraph{Contributions.} (1) A face-point optical-flow tracker that turns video into per-frame head
 motion features at a few milliseconds per frame. (2) FlowGated, a causal late-fusion policy that gates
-temporal smoothing by head motion. (3) An annotated webcam clip set with spoken-cue recording and
-frame-accurate labels, and an event-based protocol (false switches, missed transitions, latency) with
-cross-validated tuning. (4) An analysis of where motion helps and where it cannot (eye-only glances).
+temporal smoothing by head motion, and FlowReturn, a motion-only detector with direction-aware returns.
+(3) An annotated webcam clip set with spoken-cue recording and frame-accurate labels, and an event-based
+protocol (false switches, missed transitions, latency) with cross-validated tuning. (4) An analysis of
+where motion helps and where it cannot (small head turns, eye-only glances).
 While porting the existing smoothing logic we also found that its hysteresis can lock onto a label
 permanently (Section~\ref{sec:baselines}).
 
-\section{Background}
+\section{Related Work}
+
+\paragraph{Attention and engagement from webcams.} Whitehill et al.~\cite{whitehill2014} showed that
+student engagement can be recognised automatically from facial expressions in still frames, with
+accuracy comparable to human observers. Later datasets moved to video: DAiSEE~\cite{gupta2016} labels
+short clips of students watching online lectures with affective states, and Kaur et
+al.~\cite{kaur2018} collected an ``in the wild'' engagement dataset and predict engagement intensity for
+whole videos. These works output one label per image or per clip. Our problem is different: we need the
+\emph{time} at which attention changes, and we start from an existing frame classifier that we do not
+retrain.
+
+\paragraph{Gaze and head pose.} Where a person looks can be estimated directly. Appearance-based gaze
+estimation learns a mapping from eye images to gaze direction~\cite{zhang2015}, and large crowd-sourced
+data made it work on phones and tablets~\cite{krafka2016}. Head pose is an older problem with a broad
+literature~\cite{murphy2009}, ranging from facial-landmark models~\cite{kazemi2014} and toolkits such as
+OpenFace~\cite{baltrusaitis2018} to depth-camera methods~\cite{fanelli2011}. These methods need trained
+landmark, gaze or pose models. We instead ask how much a model-free, classical motion signal can add,
+and we use gaze estimation only as the natural next step for eye-only glances.
+
+\paragraph{Optical flow and feature tracking.} Dense optical flow goes back to Horn and
+Schunck~\cite{horn1981}; Farneb\"ack's polynomial expansion~\cite{farneback2003} is a widely used classical
+dense method, and learned methods such as RAFT~\cite{teed2020} are now the most accurate. For tracking a
+small set of points cheaply, the sparse Lucas--Kanade method~\cite{lucas1981} with Shi--Tomasi
+corners~\cite{shi1994}, the KLT tracker~\cite{tomasi1991} and its pyramidal implementation~\cite{bouguet2001}
+remain standard; the forward--backward error~\cite{kalal2010} is a common check for tracking failures. We
+use sparse pyramidal LK because it runs in a few milliseconds per frame on a laptop CPU next to the
+classifier.
+
+\paragraph{Combining appearance and motion, and temporal decisions.} Two-stream networks for action
+recognition~\cite{simonyan2014} combine an appearance stream with an optical-flow stream and fuse their
+scores late, showing that motion carries information that single frames lack. Our FlowGated policy is
+a much simpler, rule-based form of late fusion: motion does not add evidence for a class, it controls how
+quickly the frame classifier's evidence is accepted. Temporal smoothing of noisy per-frame outputs is
+classically done with recursive filters (the Kalman filter~\cite{kalman1960} being the best known); the
+demo's EMA with hysteresis is a minimal instance. Finally, Ward et al.~\cite{ward2011} showed that
+frame-based accuracy hides the errors that matter for continuous recognition, such as fragmented,
+merged and delayed events, which motivates our event-based metrics.
+
+\section{Proposed Approach}
+
+\subsection{Preliminaries}
 
 \paragraph{Optical flow and Lucas--Kanade.} Under brightness constancy, a small image patch keeps its
 intensity as it moves, which after linearisation gives the optical flow constraint
@@ -85,12 +135,6 @@ features~\cite{viola2001} as implemented in OpenCV~\cite{opencv}. It is fast and
 faces, a limitation we turn into a signal: a frontal face that disappears usually means the head
 turned away.
 
-\paragraph{Related work.} Appearance-based gaze estimation~\cite{zhang2015} predicts gaze direction
-directly but needs dedicated training data and models. Engagement classifiers on
-webcam video~\cite{gupta2016} usually label whole clips. Our setting is different: we keep an existing
-frame classifier fixed and ask how much classical motion estimation adds to its temporal behaviour.
-
-\section{Method}
 
 \begin{figure}[t]
 \centering
@@ -127,6 +171,17 @@ The median makes $m_t$ robust to a minority of bad tracks; dividing by $w$ makes
 distance to the camera. We also record whether a frontal face was detected (the face-lost signal), the
 surviving-point fraction, and the processing time.
 
+\paragraph{Head rotation from the tracked points.} A translation summarises only how far the face
+moved. When the head turns (yaw), the face also gets narrower in the image. To capture this we fit an
+affine transform $A$ to the surviving point pairs with RANSAC (inlier threshold 1\,px) and record its
+horizontal-to-vertical scale ratio and in-plane rotation:
+\[
+\sigma_t = \log\frac{\lVert A_{:,1}\rVert}{\lVert A_{:,2}\rVert}, \qquad
+\rho_t = \operatorname{atan2}(A_{21}, A_{11}),
+\]
+where $A_{:,1}$ and $A_{:,2}$ are the columns of the $2\times2$ linear part. $\sigma_t<0$ while the
+face narrows (turning away) and $\sigma_t>0$ while it widens again.
+
 \subsection{Decision policies}\label{sec:baselines}
 All policies are causal and map a clip of per-frame probabilities (and motion features) to binary
 states. Transitions of the state are the predicted events.
@@ -155,6 +210,9 @@ integrates the displacement and tracks its peak along the outgoing direction; af
 $n_{min}$ frames it switches back once the head has returned so that the remaining displacement along
 that direction is below $r$ times the peak, or, if the face was lost, once it is visible again for
 $n_{back}$ frames.
+\item \textbf{FlowReturn + yaw} (added with the head-rotation features): FlowReturn on a
+three-component motion vector $(d_t, k\,\sigma_t)$, so that a head rotation counts even when the face
+barely shifts; $k=0$ recovers FlowReturn, and $k$ is tuned like every other parameter.
 \item \textbf{FlowGated} (proposed): EMA + hysteresis whose parameters depend on a motion gate. The gate
 is open if $m_k \ge \tau_m$ for some frame in the last $h$ frames, or the face just disappeared:
 \[
@@ -166,7 +224,9 @@ The hold $h$ keeps the gate open while the classifier catches up with a turn. Op
 face missing for $n_{lost}$ frames raises $p_t(\text{away})$ to at least $p_{lost}$.
 \end{itemize}
 
-\section{Experimental setup}
+\section{Results and Analysis}
+
+\subsection{Experimental setup}
 
 \paragraph{Data.} We recorded \metanclips{} clips at 640$\times$480 (the webcam delivered about 23\,FPS; all timing uses per-frame timestamps) with the laptop webcam,
 \metaminutes{} minutes in total. A recording script speaks randomised cues (``left'', ``right'',
@@ -200,7 +260,7 @@ tuned on the other folds and each clip is scored exactly once by parameters that
 Confidence intervals are 95\% bootstrap intervals over clips; FlowGated and EMA + hysteresis are
 compared with a paired bootstrap.
 
-\section{Results}
+\subsection{Results}
 
 \begin{table}[t]
 \centering\small
@@ -236,8 +296,9 @@ significant.
 \begin{figure}[t]
 \centering
 \includegraphics[width=0.62\linewidth]{\resdir/tradeoff.pdf}
-\caption{Trade-off between false switches and latency as the main smoothing factor is varied (other
-parameters at their all-clip optimum). Lower-left is better. At strong smoothing, detections drift past
+\caption{Trade-off between false switches and latency as each method's main knob is varied: the
+smoothing factor for EMA + hysteresis, the demo logic and FlowGated, and the onset threshold
+$\tau_{on}$ for FlowReturn (other parameters at their all-clip optimum). Lower-left is better. At strong smoothing, detections drift past
 the tolerance and count as misses and false switches, so the curves turn upward.}
 \label{fig:tradeoff}
 \end{figure}
@@ -246,7 +307,11 @@ the tolerance and count as misses and false switches, so the curves turn upward.
 The FlowGated points cluster at a median latency of about 0.13--0.15\,s and 9--11 false switches per
 minute. That is roughly on the EMA + hysteresis curve, not below it: EMA reaches the same false-switch
 rate at a similar latency, and fewer false switches only by giving up latency. On this data, motion
-gating does not move the trade-off curve.
+gating does not move the trade-off curve. The motion-only FlowReturn curve, in contrast, lies to the
+left of the EMA curve: for example at $\tau_{on}=0.16$ it makes 4.9 false switches per minute at a median
+latency of 0.08\,s, where EMA + hysteresis needs 0.24\,s for a similar rate (4.3 per minute). These
+curves use parameters tuned on all clips, so they show the shape of the trade-off rather than held-out
+performance.
 
 \begin{table}[t]
 \centering\small
@@ -283,12 +348,23 @@ Phone glances are clearly separable (85\% caught at 0.12), and eye-only glances 
 no larger than ordinary on-screen movement. More tuning of the flow thresholds cannot remove this
 overlap; it is a property of how this subject looks away.
 
+\paragraph{Does head rotation help?} If small turns are rotations rather than shifts, the affine
+scale ratio $\sigma_t$ should separate them better. Added as a third motion component (FlowReturn +
+yaw), it did not: held-out event F1 was \rFlowReturnYaweventf{} against \rFlowReturneventf{} for
+FlowReturn, with \rFlowReturnYawfspermin{} instead of \rFlowReturnfspermin{} false switches per minute
+and the same miss rate. Paired over clips, none of the differences is significant (event F1
+\pyeventf{}, 95\% CI [\pyeventflo, \pyeventfhi]; false switches per minute \pyfspermin{},
+[\pyfsperminlo, \pyfsperminhi]). Cross-validation chose a non-zero yaw weight in every fold, so the
+signal is not ignored, but on this data it adds about as much noise as information: the per-frame
+scale change of a slight turn is small compared with the jitter of an affine fit to a few dozen
+points.
+
 \begin{figure}[t]
 \centering
 \includegraphics[width=\linewidth]{\resdir/timeline_\metatimelinea.pdf}
 \caption{One clip. Top: head motion $m_t$ (face widths per frame) with the gate threshold; grey bands
 mark frames without a frontal face. Middle: classifier $p_t(\text{away})$ with ground-truth away
-periods shaded. Bottom: decisions.}
+periods shaded. Bottom: ground truth and the decisions of four methods (parameters tuned on all clips).}
 \label{fig:timeline}
 \end{figure}
 
@@ -302,7 +378,9 @@ valid in \metavalidrate\%.
 including preprocessing (batched, Apple M3 Pro). The motion branch therefore fits comfortably in
 a 30\,FPS budget.
 
-\section{Discussion and limitations}
+\section{Conclusions and Discussion}
+
+\subsection{Discussion}
 On this data, motion gating does not break the smoothing trade-off. The motion branch itself works: a
 face was tracked in almost every frame, flow was valid in almost every frame, and head turns and phone
 glances produce clear motion peaks (Figure~\ref{fig:timeline}, top). The gate opens at the right moments,
@@ -313,7 +391,8 @@ screen'' for the whole clip and miss every transition. The largest change in $p_
 clip comes during a face-touch distractor (8.5--11.3\,s), where it drops to about 0.1: the classifier
 reacts to the hand in front of the face more than to where the subject is looking. The phone glances at
 5\,s and 16\,s show why gating cannot help: the motion peaks open the gate, but there is no classifier
-evidence for it to pass through.
+evidence for it to pass through. FlowReturn catches the first phone glance from motion alone; the head
+movements of the other look-aways in this clip stay below its onset threshold.
 
 That the motion-only detectors, which use no classifier at all, beat every classifier-based method on
 event F1 suggests that, for this user and camera, the motion signal carries more information about
@@ -322,6 +401,8 @@ respond faster but did not reduce misses, because small head turns overlap with 
 head motion (Table~\ref{tab:sep}). The proposed fusion is therefore limited by its weakest input; with a classifier that
 transfers to the deployment camera, the same gating logic could behave very differently, and that remains
 untested.
+
+\subsection{Limitations}
 
 \begin{itemize}
 \item \textbf{Eyes versus head.} Sparse flow on the face measures head motion. Eye-only glances move the
@@ -337,7 +418,7 @@ limited variation and is likely overfit to it. We deliberately did not retrain i
 would raise all methods.
 \end{itemize}
 
-\section{Conclusion}
+\subsection{Conclusion}
 Lucas--Kanade optical flow on facial feature points is cheap (about \metaflowms\,ms per frame) and
 reliably measures head motion on a laptop webcam. Using it to gate the smoothing of a frozen frame
 classifier did not significantly reduce false switches, misses or latency compared with plain EMA +
@@ -345,10 +426,11 @@ hysteresis on \metanclips{} clips of one subject, because the classifier barely 
 on-screen frames on this camera (AUC \metaauc{}). Head motion on its own was the most useful signal,
 and a redesigned motion-only detector responded significantly faster, but it still missed most
 transitions: this subject's head turns are about as small as ordinary on-screen movement, and eye-only
-glances barely move the head at all. Improving or replacing the frame classifier, and adding a gaze
+glances barely move the head at all. Adding head rotation, estimated from an affine fit to the
+tracked points, did not change this. Improving or replacing the frame classifier, and adding a gaze
 estimator for eye-only glances, are the next steps.
 
-\begin{thebibliography}{10}\small
+\begin{thebibliography}{99}\small
 \bibitem{lucas1981} B.~D. Lucas and T.~Kanade. An iterative image registration technique with an
 application to stereo vision. In \emph{IJCAI}, 1981.
 \bibitem{tomasi1991} C.~Tomasi and T.~Kanade. Detection and tracking of point features. Technical
@@ -365,6 +447,33 @@ of tracking failures. In \emph{ICPR}, 2010.
 the wild. In \emph{CVPR}, 2015.
 \bibitem{gupta2016} A.~Gupta, A.~D'Cunha, K.~Awasthi, and V.~Balasubramanian. DAiSEE: Towards user
 engagement recognition in the wild. arXiv:1609.01885, 2016.
+\bibitem{whitehill2014} J.~Whitehill, Z.~Serpell, Y.-C. Lin, A.~Foster, and J.~R. Movellan. The faces of
+engagement: automatic recognition of student engagement from facial expressions. \emph{IEEE Transactions on
+Affective Computing}, 5(1):86--98, 2014.
+\bibitem{kaur2018} A.~Kaur, A.~Mustafa, L.~Mehta, and A.~Dhall. Prediction and localization of student
+engagement in the wild. In \emph{DICTA}, 2018.
+\bibitem{krafka2016} K.~Krafka, A.~Khosla, P.~Kellnhofer, H.~Kannan, S.~Bhandarkar, W.~Matusik, and
+A.~Torralba. Eye tracking for everyone. In \emph{CVPR}, 2016.
+\bibitem{murphy2009} E.~Murphy-Chutorian and M.~M. Trivedi. Head pose estimation in computer vision: a
+survey. \emph{IEEE TPAMI}, 31(4):607--626, 2009.
+\bibitem{kazemi2014} V.~Kazemi and J.~Sullivan. One millisecond face alignment with an ensemble of
+regression trees. In \emph{CVPR}, 2014.
+\bibitem{baltrusaitis2018} T.~Baltru\v{s}aitis, A.~Zadeh, Y.~C. Lim, and L.-P. Morency. OpenFace 2.0: facial
+behavior analysis toolkit. In \emph{IEEE FG}, 2018.
+\bibitem{fanelli2011} G.~Fanelli, T.~Weise, J.~Gall, and L.~Van Gool. Real time head pose estimation from
+consumer depth cameras. In \emph{DAGM}, 2011.
+\bibitem{horn1981} B.~K.~P. Horn and B.~G. Schunck. Determining optical flow. \emph{Artificial
+Intelligence}, 17:185--203, 1981.
+\bibitem{farneback2003} G.~Farneb\"ack. Two-frame motion estimation based on polynomial expansion. In
+\emph{SCIA}, 2003.
+\bibitem{teed2020} Z.~Teed and J.~Deng. RAFT: recurrent all-pairs field transforms for optical flow. In
+\emph{ECCV}, 2020.
+\bibitem{simonyan2014} K.~Simonyan and A.~Zisserman. Two-stream convolutional networks for action
+recognition in videos. In \emph{NeurIPS}, 2014.
+\bibitem{kalman1960} R.~E. Kalman. A new approach to linear filtering and prediction problems.
+\emph{Journal of Basic Engineering}, 82(1):35--45, 1960.
+\bibitem{ward2011} J.~A. Ward, P.~Lukowicz, and H.~W. Gellersen. Performance metrics for activity
+recognition. \emph{ACM TIST}, 2(1):6:1--6:23, 2011.
 \bibitem{opencv} G.~Bradski. The OpenCV library. \emph{Dr. Dobb's Journal of Software Tools}, 2000.
 \end{thebibliography}
 
@@ -379,6 +488,7 @@ Demo logic (tuned) & EMA $\in\{0,.3,.5,.7,.8,.9,.95\}$; margin $\in\{0,.05,.1,.2
 EMA + hysteresis & $s\in\{.3,.5,.6,.7,.8,.85,.9,.95\}$; $\theta_{hi}\in\{.5,.6,.7,.8\}$; $\theta_{lo}\in\{.2,.3,.4,.5\}$, $\theta_{lo}\le\theta_{hi}$ \\
 Flow only & $\tau_{on}\in\{.1,.15,.25,.35,.5\}$; $\tau_{off}\in\{.05,.1,.15\}$; $n_{lost},n_{back}\in\{3,6,10\}$ frames \\
 FlowReturn & $w\in\{5,10,15\}$; $\tau_{on}\in\{.03,.05,.08,.12\}$; $r\in\{.3,.5,.7\}$; $n_{min}\in\{0,5,10\}$; $n_{lost},n_{back}\in\{3,6\}$ frames \\
+FlowReturn + yaw & as FlowReturn with $n_{lost}=n_{back}=6$; $k\in\{.5,1,2,4\}$ \\
 FlowGated & $s_{slow}\in\{.85,.9,.95\}$; $s_{fast}\in\{0,.3,.5\}$; $\theta_{hi}\in\{.6,.7\}$; $\theta_{lo}\in\{.3,.4\}$; $\theta_{mid}=.5$;
 $\tau_m\in\{.006,.01,.015,.025\}$ face widths/frame; $h\in\{8,15,30\}$ frames; face-lost evidence on/off ($n_{lost}=6$, $p_{lost}=.8$); displacement evidence on/off ($\tau_{disp}=0.2$, $p_{disp}=.8$) \\
 \bottomrule

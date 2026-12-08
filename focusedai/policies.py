@@ -271,7 +271,9 @@ class FlowReturn(Policy):
     """Motion-only detector with direction-aware returns (no classifier).
     Away: the head moved more than tau_on face widths within the last `win` frames (a short burst,
     so small turns count and no still "anchor" is needed), or the frontal face is missing for
-    lost_frames. While away, displacement since the burst began is integrated; its peak along the
+    lost_frames. With k_yaw > 0 the motion vector gets a third component, k_yaw times the affine
+    horizontal-compression signal sxy, so a head rotation counts even when the face barely shifts.
+    While away, displacement since the burst began is integrated; its peak along the
     outgoing direction is tracked. Back: after at least min_away frames, the head has come back so
     that the remaining displacement along that direction is below ret_frac x peak (or the face is
     visible again for back_frames after having been lost)."""
@@ -281,13 +283,14 @@ class FlowReturn(Policy):
     min_away: int = 5
     lost_frames: int = 6
     back_frames: int = 6
+    k_yaw: float = 0.0            # weight of the affine yaw signal (sxy) as a third motion component
     name = "FlowReturn"
 
     def reset(self):
         self._state = SCREEN
         self._buf = []
-        self._acc = np.zeros(2)
-        self._dir = np.zeros(2)
+        self._acc = np.zeros(3)
+        self._dir = np.zeros(3)
         self._peak = 0.0
         self._n = 0
         self._noface = 0
@@ -295,17 +298,18 @@ class FlowReturn(Policy):
         self._lost_away = False
 
     def step(self, p, f):
-        d = np.array([f["dx"], f["dy"]], float) if f["valid"] else np.zeros(2)
+        d = (np.array([f["dx"], f["dy"], self.k_yaw * f.get("sxy", 0.0)], float) if f["valid"]
+             else np.zeros(3))
         self._buf = (self._buf + [d])[-self.win:]
         self._noface = 0 if f["face"] else self._noface + 1
         self._face = self._face + 1 if f["face"] else 0
         lost = self._noface >= self.lost_frames
         if self._state == SCREEN:
             w = np.sum(self._buf, axis=0)
-            if lost or np.hypot(*w) > self.tau_on:
+            if lost or np.linalg.norm(w) > self.tau_on:
                 self._state, self._n = AWAY, 0
                 self._acc = w.copy()
-                self._peak = float(np.hypot(*w))
+                self._peak = float(np.linalg.norm(w))
                 self._dir = w / max(self._peak, 1e-9)
                 self._lost_away = bool(lost)
         else:

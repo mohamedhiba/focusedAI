@@ -996,7 +996,7 @@ A real turn is accepted almost immediately.
 s_t = \begin{cases} s_{\text{fast}} & \text{if } m_t \ge \tau_m \\ s_{\text{slow}} & \text{otherwise}\end{cases},
 \qquad q_t = s_t\,q_{t-1} + (1-s_t)\,p_t .
 \]
-The numbers $\tau_m$, $s_{\text{fast}}$, $s_{\text{slow}}$ and the thresholds are \emph{placeholders}: they will be tuned on dev clips.
+The numbers $\tau_m$, $s_{\text{fast}}$, $s_{\text{slow}}$ and the thresholds were tuned on the recorded clips with cross-validation.
 \end{idea}
 
 \begin{figure}[h]
@@ -1026,8 +1026,19 @@ The numbers $\tau_m$, $s_{\text{fast}}$, $s_{\text{slow}}$ and the thresholds ar
 \caption{\textbf{Synthetic illustration} (made-up data, same as Figure~\ref{fig:baseline}). Top: head motion spikes only at the two real turns.
 Middle: while the head is still, FlowGated smooths hard and ignores the flicker and the dip; during the spikes it follows the classifier quickly.
 Bottom: decisions (high = away). The baseline makes 4 false switches and is 0.1--0.2 s slower on the real switches; FlowGated makes none here.
-Real results will come from recorded clips.}
+This is the \emph{hypothesis}, drawn before any data was recorded. It assumes the classifier's $p_t$ clearly rises during a real look-away.
+Figure~\ref{fig:fusionreal} shows what happened on real clips.}
 \label{fig:fusion}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{real_timeline.pdf}
+\caption{\textbf{Real result} (clip s01\_glasses\_02, the same figure as in the report). The key difference from the illustration
+above is the middle panel: on this webcam the frozen classifier's $p(\text{away})$ stays between about 0.25 and 0.5 and barely rises
+during the real look-aways (shaded). With no classifier evidence to pass through, opening the gate cannot help, so EMA + hysteresis
+and FlowGated never switch in this clip. FlowReturn, which uses head motion only, catches the first phone glance.}
+\label{fig:fusionreal}
 \end{figure}
 
 \begin{ex}[: one step of FlowGated vs.\ the baseline]
@@ -1152,6 +1163,14 @@ false switches per minute against median latency. A better method has a curve \e
 \end{axis}
 \end{tikzpicture}
 \caption{\textbf{Sketch of the expected shape only, not results.} Each curve is one method with its main knob swept. The project's hypothesis is that FlowGated's curve lies below the baseline's.}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.7\linewidth]{real_tradeoff.pdf}
+\caption{\textbf{Real result} (same figure as in the report). The hypothesis did not hold for FlowGated: its points sit on the
+EMA + hysteresis curve, not below it. The motion-only FlowReturn curve (added after the first evaluation) lies to the left of the EMA
+curve, giving similar false-switch rates with lower latency.}
 \end{figure}
 
 \begin{chk}
