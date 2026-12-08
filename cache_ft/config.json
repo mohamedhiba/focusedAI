@@ -1,0 +1,28 @@
+{
+  "flow": {
+    "det_scale": 0.5,
+    "min_face": 60,
+    "max_corners": 80,
+    "quality": 0.01,
+    "min_distance": 5,
+    "shrink": 0.15,
+    "win": 21,
+    "levels": 3,
+    "fb_thresh": 1.0,
+    "min_points": 8,
+    "reseed_every": 15
+  },
+  "temp": 0.6,
+  "bias": [
+    0.10000000149011612,
+    0.5,
+    -0.4000000059604645
+  ],
+  "labels": [
+    "distracted",
+    "focused",
+    "neutral"
+  ],
+  "ckpt": "weights/best.pt",
+  "device": "mps"
+}

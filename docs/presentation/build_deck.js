@@ -366,22 +366,64 @@ pres.addSection({ title: "Results and analysis" });
   stat(4.0, "18.6 / min", "On-screen motion bursts at a threshold that catches 77% of head turns", "stat-bursts");
 }
 
+// ---------------------------------------------------------------- 11b follow-up: fine-tuned classifier
+{
+  const s = slide("Follow-up: fixing the classifier helps; the gate still does not", "Results and analysis",
+    "To test my explanation I fine-tuned the classifier on my own clips, with the same four folds, so every " +
+    "clip is scored by a model that never saw it. AUC went from 0.63 to 0.93, and plain smoothing more than doubled " +
+    "its event F1, from 0.28 to 0.64. So the classifier really was the bottleneck. But even with a good classifier, " +
+    "motion gating did not help: once tuned, the gate stays mostly closed and FlowGated becomes plain smoothing. " +
+    "Caveat: this is one person, so it shows adaptation to me and my camera, not generalisation.");
+  const stat = (x, big, small, name) => {
+    card(s, x, 1.6, 3.0, 2.2, name);
+    txt(s, big, { x: x + 0.25, y: 1.8, w: 2.6, h: 0.8, fontSize: 30, bold: true, color: C.accent3 });
+    txt(s, small, { x: x + 0.25, y: 2.7, w: 2.6, h: 1.0, fontSize: 14 });
+  };
+  stat(M, "0.63 → 0.93", "Classifier AUC on held-out clips after fine-tuning", "stat-ft-auc");
+  stat(M + 3.3, "0.28 → 0.64", "Event F1 of plain smoothing; misses 75% → 36%", "stat-ft-f1");
+  const hdr = ["Fine-tuned classifier +", "FS / min", "Missed", "Event F1"];
+  const rows = [
+    ["EMA + hysteresis", "5.0", "36%", "0.64"],
+    ["FlowGated, original grid", "9.0", "43%", "0.51"],
+    ["FlowGated, wider grid", "5.2", "35%", "0.64"],
+    ["FlowReturn (no classifier)", "9.9", "68%", "0.32"],
+  ];
+  const head = hdr.map((t, j) => ({ text: t, options: { bold: true, color: HEX.dk2, fill: { color: HEX.lt2 },
+    align: j < 1 ? "left" : "right" } }));
+  const body = rows.map((r) => r.map((t, j) => ({ text: t, options: { color: HEX.dk1, fill: { color: "FFFFFF" },
+    align: j < 1 ? "left" : "right" } })));
+  s.addTable([head, ...body], { x: M, y: 4.1, w: 6.3, colW: [2.9, 1.3, 0.95, 1.15], fontSize: 14, rowH: 0.44,
+    border: { type: "solid", pt: 0.75, color: "DDDDDD" }, margin: [0, 0.08, 0, 0.08], valign: "middle",
+    objectName: "ft-table" });
+  card(s, 7.4, 1.6, W - M - 7.4, 4.75, "ft-takeaways");
+  txt(s, [
+    { text: "What it shows", options: { bold: true, fontSize: 19, color: C.text2, breakLine: true, paraSpaceAfter: 8 } },
+    ...bullets([
+      "Same 4 clip folds: each clip scored by a model that never saw it (about 20 s per fold on a GPU)",
+      "The classifier was the bottleneck",
+      "Even with a good classifier, motion gating adds nothing: tuned, the gate stays mostly closed",
+      "Original FlowGated grid: significantly worse (F1 −0.13, CI −0.22 to −0.04)",
+      "One subject: adaptation to me and my camera, not generalisation",
+    ]),
+  ], { x: 7.65, y: 1.85, w: W - M - 7.9, h: 4.4, fontSize: 15 });
+}
+
 // ---------------------------------------------------------------- 12 conclusions
 pres.addSection({ title: "Conclusions" });
 {
   const s = slide("Conclusions and discussion", "Conclusions",
     "To conclude. The optical flow branch works: it tracks the face in almost every frame at 4 milliseconds, " +
-    "it catches phone glances, and motion alone was the best signal and the fastest. The proposed fusion did not " +
-    "beat plain smoothing, because the frozen classifier doesn't transfer to my webcam. Limits: one subject, " +
-    "scripted behaviour, and eye-only glances that no head-motion method can see. Next: a classifier trained " +
-    "on webcam data, and a gaze estimator for the eyes.");
+    "it catches phone glances, and motion alone beat the frozen classifier. The proposed fusion did not " +
+    "beat plain smoothing, because the frozen classifier doesn't transfer to my webcam; fine-tuning it fixed that, " +
+    "but the gate still added nothing. Next: more people in the training data, iris tracking for eye-only " +
+    "glances, a learned fusion of motion and classifier, and proper head-pose angles.");
   const cols = [
     ["What worked", C.accent3, ["Face found in 98% of frames; flow valid in over 99%, at about 4 ms per frame", "Phone glances stand out clearly in head motion",
-      "Motion-only FlowReturn: best event F1, fastest response"]],
-    ["What did not", C.accent4, ["FlowGated not better than plain smoothing", "Frozen classifier near chance (AUC 0.63)",
-      "Small turns and eye-only glances overlap with fidgeting"]],
-    ["Next steps", C.accent2, ["Retrain or replace the frame classifier on webcam data", "Gaze estimation for eye-only glances",
-      "More subjects, cameras and natural sessions"]],
+      "Fine-tuning the classifier: AUC 0.63 → 0.93, F1 0.28 → 0.64"]],
+    ["What did not", C.accent4, ["FlowGated not better than plain smoothing, with either classifier", "Frozen classifier near chance (AUC 0.63)",
+      "Eye-only glances: still 45% missed"]],
+    ["Next steps", C.accent2, ["Train on many people, test on unseen ones", "Iris tracking for eye-only glances",
+      "Learned fusion (small GRU) and head-pose angles"]],
   ];
   const cw = (W - 2 * M - 0.8) / 3;
   cols.forEach(([head, col, items], i) => {
@@ -390,7 +432,7 @@ pres.addSection({ title: "Conclusions" });
     txt(s, head, { x: x + 0.3, y: 1.9, w: cw - 0.6, h: 0.6, fontSize: 22, bold: true, color: col });
     txt(s, bullets(items), { x: x + 0.3, y: 2.6, w: cw - 0.6, h: 2.8, fontSize: 16 });
   });
-  txt(s, "Answer to the question: optical flow is a cheap, useful signal for look-aways, but gating a classifier with it only helps if the classifier itself works on the target camera.",
+  txt(s, "Answer: optical flow is a cheap, useful signal, but the bottleneck was the classifier; once it works, simple smoothing is enough and motion gating adds nothing.",
     { x: M, y: 5.35, w: W - 2 * M, h: 0.8, fontSize: 19, bold: true, color: C.text2 });
 }
 

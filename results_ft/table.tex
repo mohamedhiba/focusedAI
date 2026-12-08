@@ -1,0 +1,14 @@
+\begin{tabular}{lrrrrrr}
+\toprule
+Method & FS/min & Miss rate & Event F1 & Lat.\ median (s) & Lat.\ p90 (s) & Frame acc. \\
+\midrule
+Raw argmax & 81.90 & 0.12 & 0.22 & 0.04 & 0.33 & 0.81 \\
+Demo (as deployed) & 22.84 & 0.28 & 0.42 & 0.13 & 0.39 & 0.80 \\
+Demo logic (tuned) & 5.68 & 0.38 & 0.61 & 0.31 & 0.61 & 0.78 \\
+EMA + hysteresis & 4.95 & 0.36 & 0.64 & 0.29 & 0.65 & 0.81 \\
+Flow only & 8.95 & 0.69 & 0.31 & 0.17 & 0.67 & 0.63 \\
+FlowReturn (motion only) & 9.89 & 0.68 & 0.32 & 0.04 & 0.54 & 0.62 \\
+FlowReturn + yaw & 12.42 & 0.68 & 0.29 & 0.05 & 0.56 & 0.49 \\
+FlowGated (ours) & 8.95 & 0.43 & 0.51 & 0.27 & 0.52 & 0.74 \\
+\bottomrule
+\end{tabular}
