@@ -9,6 +9,8 @@
 \usepackage{xcolor}
 \usepackage{microtype}
 \usepackage{caption}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
 \usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
 \providecommand{\resdir}{../results}
 \input{\resdir/numbers.tex}
@@ -56,20 +58,71 @@ seconds after the user looked away, or never, defeats its purpose. The decision 
 per-image classification problem but a \emph{temporal} one: \emph{when} does the user look away from the
 screen, and when do they come back?
 
+\paragraph{A concrete example.} Figure~\ref{fig:example} shows 6.5 seconds of one of our clips. The
+student looks at the screen, turns their head to the left at 23.02\,s and looks back at 25.58\,s, so
+there are exactly two true transitions. The frame classifier's probability $p(\text{away})$ (top) does
+rise during the turn, but it also jumps above 0.5 on single frames while the student is reading.
+\begin{itemize}
+\item \textbf{Deciding frame by frame} (thresholding each frame) changes the decision 17 times in
+these 6.5\,s: two correct switches and fifteen false ones, including three false ``away'' alerts
+\emph{before} the student moved at all. That is the \emph{flicker} problem.
+\item \textbf{Light smoothing} (an exponential moving average with factor $s=0.8$ plus two thresholds,
+Section~\ref{sec:baselines}) removes every false alert, but reports the look-away 0.69\,s late and
+the return 0.29\,s late.
+\item \textbf{Heavy smoothing} ($s=0.95$) reports the look-away 1.63\,s late, when the head turn is
+already more than half over, and then never switches back: 3.3\,s later, when the next look-away
+begins, it still says ``away'' although the student has been back at work the whole time. That is the
+\emph{lag} problem.
+\end{itemize}
+Every fixed amount of smoothing sits somewhere between these two failures. The question of this
+project is whether a cheap motion cue can tell the smoother \emph{when} to be fast and when to be
+slow.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.88\linewidth]{\resdir/example.pdf}
+\caption{The problem on real data (clip \texttt{s01\_glasses\_02}, one head turn, red band and dashed
+lines = hand-labelled truth). Top: classifier output $p(\text{away})$ per frame. Bottom: the decision of
+three rules. Per-frame decisions flicker (17 switches for 2 real transitions); smoothing removes the
+flicker but responds late, and heavy smoothing has not switched back by the end of the window. Probabilities from the webcam
+fine-tuned classifier (Section~\ref{sec:ft}), chosen because it responds visibly; the original classifier
+barely reacts to this turn.}
+\label{fig:example}
+\end{figure}
+
 \paragraph{What.} focusedAI is a real-time classifier that labels webcam frames as \emph{focused},
 \emph{neutral} or \emph{distracted} with a MobileNetV3-Small network~\cite{howard2019}. Applied frame by
 frame, it flickers. The existing demo suppresses flicker with an exponential moving average (EMA) and
-hysteresis, but any fixed amount of smoothing trades fewer false alerts for slower reactions to real
-transitions. We ask whether head motion, measured with classical optical flow on facial feature points,
-can improve this trade-off \emph{without changing the classifier}. Formally, given a stream of frames,
-a method outputs a binary state (on screen / away) per frame, and is judged by three numbers: false
-switches per minute, missed transitions, and response latency to correctly detected transitions.
+hysteresis, but, as the example shows, any fixed amount of smoothing trades fewer false alerts for
+slower reactions to real transitions. We ask whether head motion, measured with classical optical flow
+on facial feature points, can improve this trade-off \emph{without changing the classifier}.
 
-Our hypothesis is that real look-aways are almost always accompanied by visible head motion, while
-classifier flicker is not. Head motion is cheap to measure with sparse optical flow: track corners on
-the face from frame to frame with Lucas--Kanade~\cite{lucas1981,bouguet2001} and summarise their
-displacement. We use the motion to decide \emph{how fast} the decision may change, keeping the
-classifier itself fixed so that any change in behaviour comes from the motion signal.
+\paragraph{Problem definition.}
+\begin{itemize}
+\item \textbf{Input:} a live webcam stream (640$\times$480, about 23 frames per second) of one person at
+a laptop, and for every frame the frozen classifier's probabilities.
+\item \textbf{Output:} for every frame, causally (using only the current and past frames), a binary
+state: \emph{on screen} or \emph{away}. Every change of state is a predicted transition.
+\item \textbf{Evaluation:} predicted transitions are compared with hand-labelled ones (within
+$\pm$1\,s), giving three numbers: \emph{false switches per minute} (alerts that should not have
+happened), \emph{miss rate} (look-aways or returns that were never reported), and \emph{latency}
+(how late a correct report comes). Event F1 combines the first two.
+\item \textbf{Goal:} at the same false-switch rate as the best plain smoothing, respond faster and miss
+fewer transitions, while adding only a few milliseconds per frame on a laptop CPU.
+\end{itemize}
+
+\paragraph{Hypothesis and research questions.} Real look-aways are almost always accompanied by
+visible head motion, while classifier flicker is not. Head motion is cheap to measure with sparse
+optical flow: track corners on the face from frame to frame with Lucas--Kanade~\cite{lucas1981,bouguet2001}
+and summarise their displacement. We use the motion to decide \emph{how fast} the decision may change,
+keeping the classifier itself fixed so that any change in behaviour comes from the motion signal.
+We answer four questions:
+\begin{description}
+\item[RQ1] Can LK optical flow measure head motion reliably and cheaply on a laptop webcam?
+\item[RQ2] Does motion-gated smoothing (FlowGated) beat plain smoothing on the flicker--lag trade-off?
+\item[RQ3] How far can head motion alone go, and what limits it?
+\item[RQ4] (follow-up) Is the classifier the bottleneck, and does motion help once it is fixed?
+\end{description}
 
 \paragraph{Contributions.} (1) A face-point optical-flow tracker that turns video into per-frame head
 motion features at a few milliseconds per frame. (2) FlowGated, a causal late-fusion policy that gates
@@ -120,7 +173,35 @@ merged and delayed events, which motivates our event-based metrics.
 
 \section{Proposed Approach}
 
-\subsection{Preliminaries}
+\paragraph{Key idea in one sentence.} Smooth the classifier heavily while the head is still, because
+then any jump in $p(\text{away})$ is probably noise, and lightly while the head is moving, because then
+a real transition is probably happening.
+
+\paragraph{Pipeline (Figure~\ref{fig:system}).} Every frame goes through four steps; the first three
+are the same for all compared methods, so only step 4 differs.
+\begin{enumerate}
+\item \textbf{Find the face} with a Haar cascade (Section~\ref{sec:prelim}). If no frontal face is
+found, that itself is a cue: the head has probably turned away.
+\item \textbf{Classify the frame} with the frozen MobileNetV3-Small, giving $p_t(\text{away})$.
+\item \textbf{Measure head motion}: track up to 80 corner points inside the face box from the
+previous frame with pyramidal Lucas--Kanade, discard unreliable tracks with a forward--backward check,
+and take the median displacement divided by the face width. This gives one number per frame, $m_t$,
+in ``face widths per frame'', that is near 0 when the head is still and large when it turns.
+\item \textbf{Decide} with a policy that combines $p_t(\text{away})$, $m_t$ and the face-lost cue.
+The proposed policy, FlowGated, uses $m_t$ only to choose the amount of smoothing.
+\end{enumerate}
+
+\paragraph{Why these design choices.} \emph{Sparse} LK instead of dense flow: we only need one motion
+number for the face, and 80 points cost about 4\,ms per frame on a laptop CPU, against tens of
+milliseconds for dense or learned flow. The \emph{median} of the point displacements ignores a minority
+of bad tracks (eyes blinking, glasses reflections). Dividing by the \emph{face width} makes the same
+head turn give the same number whether the user sits close to the camera or far away. \emph{Late
+fusion} (motion changes the decision rule, not the classifier) keeps the classifier frozen, so any
+difference in results can be attributed to the motion signal alone. Using motion as a \emph{speed
+control} rather than as evidence means that motion alone can never raise an alert in FlowGated: a nod or
+a stretch only makes the smoother listen to the classifier sooner.
+
+\subsection{Preliminaries}\label{sec:prelim}
 
 \paragraph{Optical flow and Lucas--Kanade.} Under brightness constancy, a small image patch keeps its
 intensity as it moves, which after linearisation gives the optical flow constraint
@@ -141,14 +222,32 @@ turned away.
 
 \begin{figure}[t]
 \centering
-\fbox{\parbox{0.92\linewidth}{\centering\small
-frame $t$ $\rightarrow$ Haar face box $\rightarrow$
-\begin{tabular}{l}
-frozen MobileNetV3-Small $\rightarrow$ $p_t(\text{away})$\\
-Shi--Tomasi + pyramidal LK + FB check $\rightarrow$ motion $m_t$, face-lost
-\end{tabular}
-$\rightarrow$ policy $\rightarrow$ on-screen / away}}
-\caption{System overview. Only the decision policy differs between the compared methods.}
+\resizebox{\linewidth}{!}{\begin{tikzpicture}[
+  font=\small, >={Stealth[length=2.2mm]},
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=12mm, inner sep=4pt},
+  shared/.style={box, fill=gray!8, minimum width=21mm},
+  clf/.style={box, fill=blue!7, draw=blue!50!black, text width=49mm},
+  flow/.style={box, fill=orange!10, draw=orange!60!black, text width=49mm},
+  pol/.style={box, fill=green!8, draw=green!45!black, line width=0.9pt, minimum width=25mm},
+  sig/.style={font=\footnotesize, inner sep=1.5pt},
+  t/.style={font=\scriptsize\itshape, text=black!65}]
+\node[shared] (cam) at (0,0) {Webcam\\frame $t$};
+\node[shared] (face) at (2.75,0) {Face\\detection\\[-1pt]{\scriptsize (Haar cascade)}};
+\node[clf] (net) at (7.55,1.5) {\textbf{Appearance:} frozen classifier\\MobileNetV3-Small\\[-1pt]{\scriptsize\itshape$\approx$2\,ms / frame}};
+\node[flow] (lk) at (7.55,-1.5) {\textbf{Motion:} head tracker\\Shi--Tomasi + pyramidal LK\\[-1pt]{\scriptsize\itshape $\approx$4\,ms / frame on a laptop CPU}};
+\node[pol] (policy) at (12.35,0) {\textbf{Decision}\\\textbf{policy}\\[-1pt]{\scriptsize\itshape the only part that}\\[-3pt]{\scriptsize\itshape differs between methods}};
+\node[shared, minimum width=17mm] (out) at (15.25,0) {On screen\\or away};
+\draw[->] (cam) -- (face);
+\draw[->] (face.east) -- (4.6,0) |- (net.west);
+\draw[->] (face.east) -- (4.6,0) |- (lk.west);
+\draw[->] (net.east) -| node[sig, pos=0.35, above] {$p_t(\text{away})$} (policy.north);
+\draw[->] (lk.east) -| node[sig, pos=0.35, below] {motion $m_t$, face lost} (policy.south);
+\draw[->] (policy) -- (out);
+\end{tikzpicture}}
+\caption{System overview. Each frame passes through face detection, then two parallel branches: the
+frozen classifier (appearance, blue) and the optical-flow head tracker (motion, orange). The decision
+policy (green) fuses their outputs into one causal on-screen/away state; it is the only component that
+differs between the compared methods.}
 \label{fig:system}
 \end{figure}
 
@@ -225,7 +324,37 @@ s_t = \begin{cases} s_{fast} & \text{gate open}\\ s_{slow} & \text{otherwise}\en
 \]
 The hold $h$ keeps the gate open while the classifier catches up with a turn. Optionally, a frontal
 face missing for $n_{lost}$ frames raises $p_t(\text{away})$ to at least $p_{lost}$.
+\item \textbf{EMA OR FlowReturn} (simplest fusion, added in the follow-up of Section~\ref{sec:ft}): run
+EMA + hysteresis and FlowReturn side by side and report away whenever either of them says away, so that
+motion can add look-aways the classifier misses.
 \end{itemize}
+
+\begin{figure}[t]
+\centering
+\fbox{\parbox{0.9\linewidth}{\small
+\textbf{FlowGated, per frame $t$} (state $y\in\{\text{on screen},\text{away}\}$, smoothed value $q$)\\[2pt]
+1.\ \ $p \leftarrow p_t(\text{away})$; \quad if the face has been lost for $n_{lost}$ frames: $p \leftarrow \max(p, p_{lost})$\\
+2.\ \ gate open $\leftarrow$ ($m_k \ge \tau_m$ for some $k \in (t-h, t]$) or the face was just lost\\
+3.\ \ if gate open: $s \leftarrow s_{fast}$, $\theta_{on} \leftarrow \theta_{off} \leftarrow \theta_{mid}$;
+\quad else: $s \leftarrow s_{slow}$, $\theta_{on} \leftarrow \theta_{hi}$, $\theta_{off} \leftarrow \theta_{lo}$\\
+4.\ \ $q \leftarrow s\,q + (1-s)\,p$\\
+5.\ \ if $y=$ on screen and $q > \theta_{on}$: $y \leftarrow$ away;
+\quad if $y=$ away and $q < \theta_{off}$: $y \leftarrow$ on screen\\
+6.\ \ output $y$
+}}
+\caption{The proposed FlowGated policy. Without motion it is exactly EMA + hysteresis with
+$(s_{slow},\theta_{hi},\theta_{lo})$; motion only switches it to the fast setting.}
+\label{fig:algo}
+\end{figure}
+
+\paragraph{Worked illustration.} Suppose the user turns away and $p(\text{away})$ jumps from 0.2 to 0.9
+and stays there. With the slow setting ($s=0.9$, threshold 0.6) the smoothed value after $n$ frames is
+$q_n = 0.9 - 0.7\cdot0.9^n$, which first exceeds 0.6 at $n=9$ frames, about 0.39\,s at 23 FPS. If the
+head motion has opened the gate ($s=0.5$, threshold 0.5), $q_n = 0.9 - 0.7\cdot0.5^n$ exceeds 0.5
+after one frame (0.04\,s). A single-frame spike to 0.9 while the head is still, on the other hand,
+only raises $q$ from 0.2 to 0.27 and causes no alert. This is the behaviour FlowGated is designed to
+get: fast when the head moves, robust when it does not. It works only if the classifier actually
+raises $p(\text{away})$ during the look-away; Section~\ref{sec:sep} shows how often it does.
 
 \section{Results and Analysis}
 
@@ -264,6 +393,50 @@ Confidence intervals are 95\% bootstrap intervals over clips; FlowGated and EMA 
 compared with a paired bootstrap.
 
 \subsection{Results}
+
+\paragraph{Answers at a glance.} Table~\ref{tab:rq} answers the four research questions before the
+detailed analysis, and Figure~\ref{fig:summary} puts the main methods side by side. In short: the
+motion measurement works (RQ1), but gating the smoothing with it does not measurably beat plain
+smoothing (RQ2); motion on its own is the fastest detector but misses small head turns and eye-only
+glances (RQ3); and the real bottleneck was the classifier: adapting it to the webcam more than doubled
+event F1, after which the best system, plain smoothing OR the motion detector, makes 4.0 false
+switches per minute and catches 63\% of the transitions (RQ4).
+
+\begin{table}[t]
+\centering\small
+\renewcommand{\arraystretch}{1.15}
+\begin{tabular}{p{0.22\linewidth}p{0.11\linewidth}p{0.57\linewidth}}
+\toprule
+Question & Answer & Evidence\\
+\midrule
+RQ1: Is LK head motion reliable and cheap? & \textbf{Yes} & Face found in \metafacerate\% of frames,
+flow valid in \metavalidrate\%, \metaflowms\,ms per frame on a laptop CPU; clear motion peaks at head
+turns and phone glances (Fig.~\ref{fig:timeline}).\\
+RQ2: Does FlowGated beat plain smoothing? & \textbf{No} (not significant) & All paired 95\% CIs
+against EMA + hysteresis contain zero (Table~\ref{tab:main}); its trade-off points lie on the EMA
+curve, not below it (Fig.~\ref{fig:tradeoff}).\\
+RQ3: How far does motion alone go? & \textbf{Fastest, but limited} & FlowReturn has the best event
+F1 with the original classifier (\rFlowReturneventf{}) and a median latency of
+\rFlowReturnlatencymedian{}\,s, but misses \rFlowReturnmissrate{} of transitions: small turns overlap
+with on-screen motion and eye glances barely move the head (Tables~\ref{tab:cat},~\ref{tab:sep}).\\
+RQ4: Is the classifier the bottleneck? & \textbf{Yes} & Webcam fine-tuning: AUC \metaauc{}
+$\to$ 0.93, EMA event F1 0.28 $\to$ 0.64; motion fusion then adds at most +0.02 F1, not significant
+(Table~\ref{tab:ft}).\\
+\bottomrule
+\end{tabular}
+\caption{The research questions of Section~1 and what the experiments answer.}
+\label{tab:rq}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.85\linewidth]{\resdir/summary.pdf}
+\caption{Held-out event F1 of the main methods with 95\% bootstrap intervals over clips. Grey: the
+original frozen classifier (main study). Blue: the classifier fine-tuned per fold on the webcam clips
+(follow-up, Section~\ref{sec:ft}). The jump between the groups is far larger than any difference within
+a group.}
+\label{fig:summary}
+\end{figure}
 
 \begin{table}[t]
 \centering\small
@@ -479,18 +652,57 @@ follow-up (Section~\ref{sec:ft}) shows how much adapting it helps, but only with
 \end{itemize}
 
 \subsection{Conclusion}
-Lucas--Kanade optical flow on facial feature points is cheap (about \metaflowms\,ms per frame) and
-reliably measures head motion on a laptop webcam. Using it to gate the smoothing of a frozen frame
-classifier did not significantly reduce false switches, misses or latency compared with plain EMA +
-hysteresis on \metanclips{} clips of one subject, because the classifier barely separates away from
-on-screen frames on this camera (AUC \metaauc{}). Head motion on its own was the most useful signal,
-and a redesigned motion-only detector responded significantly faster, but it still missed most
-transitions: this subject's head turns are about as small as ordinary on-screen movement, and eye-only
-glances barely move the head at all. Adding head rotation, estimated from an affine fit to the
-tracked points, did not change this. Fine-tuning the classifier on the webcam clips, with held-out
-folds, raised AUC from \metaauc{} to 0.93 and event F1 of plain smoothing from 0.28 to 0.64, which
-confirms that the classifier was the bottleneck; even then, motion gating gave no measurable gain.
-The next steps are training on many subjects and adding a gaze estimator for eye-only glances.
+We set out to fix the flicker--lag trade-off of a webcam look-away detector (Figure~\ref{fig:example})
+by letting head motion, measured with Lucas--Kanade optical flow, decide how much to smooth.
+
+\paragraph{What worked.}
+\begin{itemize}
+\item \textbf{The motion measurement.} Sparse pyramidal LK on Haar-detected faces, with a
+forward--backward check and normalisation by face width, tracked the head in almost every frame at about
+\metaflowms\,ms per frame on a laptop CPU, well inside a real-time budget.
+\item \textbf{Motion as a detector.} With the original classifier, the motion-only FlowReturn detector
+had the best event F1 of all methods and the fastest response (median \rFlowReturnlatencymedian{}\,s),
+and caught phone glances far more often than the classifier did.
+\item \textbf{Finding and fixing the real bottleneck.} The separability and AUC analysis pointed at the
+classifier; fine-tuning it on the webcam clips (with the same held-out folds) raised AUC from
+\metaauc{} to 0.93 and more than doubled event F1 (0.28 to 0.64). The best final system makes 4.0 false
+switches per minute and detects 63\% of transitions with a median delay of 0.30\,s, compared with
+75.8 false switches per minute for per-frame decisions. It runs live in the public demo.
+\item \textbf{The evaluation itself}: frame-accurate labels, event-based metrics, cross-validation by
+clip and paired bootstrap intervals, which kept us from reporting gains that were only noise. It also
+exposed a bug in the deployed demo's hysteresis that froze its output.
+\end{itemize}
+
+\paragraph{What did not work, and why.}
+\begin{itemize}
+\item \textbf{Motion-gated smoothing (FlowGated) gave no significant gain} over plain smoothing, with
+either classifier. With the original classifier there was almost no classifier evidence for the gate to
+let through (AUC \metaauc{}). With the fine-tuned classifier, plain smoothing was already good, and
+fidgeting motion opened the gate and let the remaining noise through, so tuning learned to keep the gate
+closed.
+\item \textbf{Small head turns and eye-only glances.} This subject's head turns move the face by about
+as much as ordinary movement while reading (Table~\ref{tab:sep}), and eye-only glances barely move the
+head at all, so no threshold on head motion separates them. Adding head rotation from an affine fit
+did not help.
+\end{itemize}
+
+\paragraph{What we would do next, in order of expected impact.}
+\begin{enumerate}
+\item \textbf{More people and cameras.} All clips show one subject; recording 10--20 people would test
+whether the fine-tuned classifier generalises and give the thresholds a fair test.
+\item \textbf{Eye-gaze or iris features} (e.g.\ an appearance-based gaze estimator~\cite{zhang2015}),
+because eye-only glances were the most-missed category with every method.
+\item \textbf{Learned fusion}: feed $p_t(\text{away})$, $m_t$, the face-lost flag and a head-pose
+estimate into a small recurrent model (a GRU) trained on event labels, instead of hand-written rules that
+can only gate or OR the two signals.
+\item \textbf{Better motion features}: landmark-based head pose~\cite{kazemi2014,baltrusaitis2018}
+instead of the median point shift, so that small yaw rotations become measurable.
+\end{enumerate}
+
+\paragraph{Take-away.} Optical flow measured head motion well and cheaply, but a rule that only changes
+\emph{how fast} the decision reacts cannot create evidence the classifier lacks. The largest gain came
+from adapting the classifier to the deployment camera; the motion signal is best seen as an extra input
+for a learned fusion model rather than as a gate.
 
 \begin{thebibliography}{99}\small
 \bibitem{lucas1981} B.~D. Lucas and T.~Kanade. An iterative image registration technique with an
